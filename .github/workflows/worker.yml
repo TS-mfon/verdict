@@ -1,0 +1,51 @@
+name: Verdict settlement worker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  repository_dispatch:
+    types: [worker-wake, market-terms]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verdict-settlement-worker
+  cancel-in-progress: false
+
+jobs:
+  settle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      NEXT_PUBLIC_STELLAR_VAULT: ${{ secrets.NEXT_PUBLIC_STELLAR_VAULT }}
+      NEXT_PUBLIC_STELLAR_RPC_URL: ${{ vars.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org' }}
+      STELLAR_RPC_URL: ${{ vars.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org' }}
+      STELLAR_ARCHIVE_RPC_URL: ${{ vars.STELLAR_ARCHIVE_RPC_URL }}
+      STELLAR_START_LEDGER: ${{ vars.STELLAR_START_LEDGER }}
+      STELLAR_RELAYER_SECRET: ${{ secrets.STELLAR_RELAYER_SECRET }}
+      GENLAYER_NETWORK: ${{ vars.GENLAYER_NETWORK || 'studio-dev' }}
+      GENLAYER_RPC_URL: ${{ secrets.GENLAYER_RPC_URL }}
+      GENLAYER_SIGNER_KEY: ${{ secrets.GENLAYER_SIGNER_KEY }}
+      GENLAYER_CONTRACT_ADDRESS: ${{ secrets.GENLAYER_CONTRACT_ADDRESS }}
+      GENLAYER_RESOLUTION_LOOKUP: ${{ vars.GENLAYER_RESOLUTION_LOOKUP || 'attempt' }}
+      BASE_SEPOLIA_RPC_URL: ${{ vars.BASE_SEPOLIA_RPC_URL || 'https://sepolia.base.org' }}
+      ARBITRUM_SEPOLIA_RPC_URL: ${{ vars.ARBITRUM_SEPOLIA_RPC_URL || 'https://sepolia-rollup.arbitrum.io/rpc' }}
+      CCTP_EVM_RELAYER_KEY: ${{ secrets.CCTP_EVM_RELAYER_KEY }}
+      WORKER_TERMS_HASH: ${{ github.event.client_payload.termsHash }}
+      WORKER_TERMS: ${{ github.event.client_payload.terms }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.13.0
+          cache: npm
+      - run: npm ci
+      - name: Process one settlement pass
+        run: npm run worker -- --once
+      - name: Verify shared Postgres journal
+        if: always()
+        run: npm run journal:checkpoint
+

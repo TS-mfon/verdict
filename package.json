@@ -1,0 +1,48 @@
+{
+  "name": "stellar-prediction-markets",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build --webpack",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "test:postgres": "node --import tsx scripts/postgres-smoke.ts",
+    "test:coverage": "node --experimental-test-coverage --import tsx --test \"tests/**/*.test.ts\"",
+    "test:e2e": "playwright test",
+    "ui-agent": "node --import tsx scripts/ui-agent.ts",
+    "backend-agent": "node --import tsx scripts/backend-agent.ts",
+    "worker": "node --env-file-if-exists=.env.local --import tsx src/server/worker.ts",
+    "telegram": "node --env-file-if-exists=.env.local --import tsx scripts/telegram-bot.ts",
+    "journal:checkpoint": "node --env-file-if-exists=.env.local --import tsx scripts/checkpoint-journal.ts",
+    "market": "node --env-file-if-exists=.env.local --import tsx scripts/market.ts",
+    "deploy:stellar": "node --env-file-if-exists=.env.local --import tsx scripts/deploy-stellar.ts",
+    "deploy:genlayer": "node --env-file-if-exists=.env.local --import tsx scripts/deploy-genlayer.ts"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.4.0",
+    "@stellar/varial-sdk": "7.0.0",
+    "genlayer-js": "2.0.0",
+    "lucide-react": "0.577.0",
+    "next": "16.4.6",
+    "pg": "^8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "smart-account-kit": "^0.11.1",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "22.20.5",
+    "@types/pg": "^8.15.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

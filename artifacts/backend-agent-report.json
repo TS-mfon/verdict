@@ -1,0 +1,474 @@
+{
+  "generatedAt": "2026-12-14T17:40:28.810Z",
+  "target": "http://127.0.0.1:3221",
+  "steps": [
+    {
+      "scenario": "config",
+      "action": "Configuration endpoint returns public deployment data",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "config",
+      "action": "Configuration endpoint does not expose server secrets",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "markets",
+      "action": "Catalog lists every market with published terms",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "markets",
+      "action": "Catalog hides a market whose terms are missing",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "markets",
+      "action": "Catalog strips worker-only progress fields",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "markets",
+      "action": "Catalog exposes the exact published terms",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "A curator-signed envelope can stage terms",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "Staging relays canonical terms to the settlement worker",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "Signed staging is durable before broadcast",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "Staging without a curator approval is rejected",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "Rejected staging cannot grow the terms journal",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "A signed approval for different terms is rejected",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "Malformed publication JSON returns a safe 400",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "Oversized publication bodies are rejected before storage",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "publication",
+      "action": "An unknown Stellar transaction is reported as pending",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "A matching Stellar receipt publishes the market",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "Confirmation relays canonical, hash-bound terms",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "Replaying a confirmed publication stays idempotent",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "Confirmed replay performs no additional Stellar RPC read",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "Confirmed replay still relays terms for a fresh worker journal",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "A receipt from another vault cannot publish a market",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "A receipt that does not bind the submitted terms is rejected",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "An unavailable RPC is reported without leaking internals",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "confirmation",
+      "action": "Concurrent Stellar confirmations respect the in-flight cap",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "withdrawals",
+      "action": "Withdrawal history is scoped to the requested owner",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "withdrawals",
+      "action": "Passkey smart-account owners can read their withdrawals",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "withdrawals",
+      "action": "Malformed owner filters are rejected instead of queried",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=other",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=polymarket",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=polymarket&version=v3",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=polymarket&id=0",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=polymarket&id=..%2F..%2Fetc",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=kalshi&id=lowercase",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=kalshi&id=http%3A%2F%2F127.0.0.1",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "imports",
+      "action": "Import validation rejects /api/imports?source=kalshi&id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "Fee validation rejects /api/payout-fee",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "Fee validation rejects /api/payout-fee?destination=999",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "Fee validation rejects /api/payout-fee?destination=6&destination=6",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "Fee validation rejects /api/payout-fee?destination=abc",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "An invalid Circle fee is converted to a generic 503",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "Ambiguous Circle fee schedules are rejected",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "Upstream fee failures do not leak provider details",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "A standard Circle fee is returned as basis points",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "Successful fee lookups are cached",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "payout-fee",
+      "action": "The second configured CCTP route resolves its own fee",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "Malformed wake bodies are rejected",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "Oversized wake bodies are rejected",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "A configured wake dispatches one GitHub event",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "A failed GitHub dispatch releases its budget and hides provider details",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "A duplicate wake is coalesced without another dispatch",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "Wake dispatch bounds the caller-supplied reason",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "The GitHub token is sent as authorization and never echoed",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "Parallel requests reserve only the remaining global dispatch budget",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "Rotating spoofed forwarding headers cannot exceed the global budget",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "wake",
+      "action": "Rate-limited wakes return a retry delay",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "hardening",
+      "action": "APIs do not grant cross-origin reads by default",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "hardening",
+      "action": "POST /api/config is method-limited",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "hardening",
+      "action": "GET /api/wake is method-limited",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "hardening",
+      "action": "POST /api/withdrawals is method-limited",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "concurrency",
+      "action": "Parallel catalog reads stay healthy",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "concurrency",
+      "action": "Parallel owner-scoped history reads stay healthy",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "concurrency",
+      "action": "Parallel unsigned staging attempts remain rejected",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "hardening",
+      "action": "No response leaks credentials, storage paths, SQL, or stack frames",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "integrity",
+      "action": "Exactly one new market was indexed by confirmation",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    },
+    {
+      "scenario": "integrity",
+      "action": "The rejected abuse request never entered the journal",
+      "status": "pass",
+      "detail": "Expected behavior observed.",
+      "ms": 0
+    }
+  ],
+  "findings": [],
+  "databaseStats": {
+    "terms": 4,
+    "markets": 4,
+    "withdrawals": 3,
+    "bytes": 45056
+  },
+  "rpcCalls": 25,
+  "githubDispatches": 11,
+  "circleHits": {
+    "3": 4,
+    "6": 1
+  }
+}

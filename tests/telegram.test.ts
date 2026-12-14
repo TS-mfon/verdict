@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { formatMarketList, marketOpen, parseTelegramCommand, telegramChatAllowed } from "../scripts/telegram-bot.ts";
+import type { PublicMarket } from "../src/lib/public.ts";
+
+const terms: PublicMarket["terms"] = {
+  version: 1, question: "Will the test pass?", source_kind: "official", source_url: "https://example.com/result",
+  source_event_id: "result-1", resolution_rule: "YES if the test passes.", void_rule: "VOID if cancelled.",
+  closes_at: 2_000, resolves_at: 2_100, resolve_by: 2_200,
+};
+
+function market(id: string, closesAt: number, outcome?: PublicMarket["outcome"]): PublicMarket {
+  return {
+    id, creator: "curator", kind: "Pooled", termsHash: id.padEnd(64, "0"), terms, closesAt,
+    resolvesAt: closesAt + 60, resolveBy: closesAt + 120, state: outcome ? "SETTLED" : "OPEN", outcome,
+  };
+}
+
+test("Telegram commands accept bot suffixes and reject non-commands", () => {
+  assert.deepEqual(parseTelegramCommand(" /MaRkEt@VerdictBot 42 "), { name: "market", args: ["42"] });
+  assert.deepEqual(parseTelegramCommand("/portfolio GABC"), { name: "portfolio", args: ["GABC"] });
+  assert.equal(parseTelegramCommand("hello"), undefined);
+  assert.equal(parseTelegramCommand("/"), undefined);
+  assert.equal(parseTelegramCommand(undefined), undefined);
+});
+
+test("Telegram chat authorization is deny-by-default", () => {
+  assert.equal(telegramChatAllowed(-1001, "-1001, 2002"), true);
+  assert.equal(telegramChatAllowed(2002, "-1001, 2002"), true);
+  assert.equal(telegramChatAllowed(3003, "-1001, 2002"), false);
+  assert.equal(telegramChatAllowed(3003, ""), false);
+  assert.equal(telegramChatAllowed(3003, undefined), false);
+});
+
+test("open market formatting is ordered, escaped, summarized, and capped", async () => {
+  const rows = [
+    market("2", 2_000), market("1", 1_000), market("3", 3_000, "YES"), market("4", 4_000),
+    ...Array.from({ length: 8 }, (_, index) => market(String(index + 5), 5_000 + index)),
+  ];
+  const requested: string[] = [];
+  const text = await formatMarketList(rows, async row => {
+    requested.push(row.id);
+    return row.id === "1" ? "Yes 61% · <unsafe>" : "No liquidity yet";
+  }, 10_000);
+  assert.deepEqual(requested, ["1", "2", "4", "5", "6", "7", "8", "9"]);
+  assert.match(text, /<b>Open markets<\/b>/);
+  assert.match(text, /Yes 61% · &lt;unsafe&gt;/);
+  assert.match(text, /<code>#1<\/code>/);
+  assert.doesNotMatch(text, /#3/);
+  assert.ok(text.indexOf("#1") < text.indexOf("#2"));
+  assert.equal(await formatMarketList([market("9", 1_000, "NO")], async () => "unused", 10_000),
+    "No open markets right now. Check back after the curator publishes one.");
+});
+
+test("market openness is based on the outcome and review cutoff", () => {
+  assert.equal(marketOpen(market("1", 2), 1_000), true);
+  assert.equal(marketOpen(market("1", 2), 2_000), false);
+  assert.equal(marketOpen(market("1", 2_000, "VOID"), 1_000), false);
+});

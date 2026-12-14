@@ -1,0 +1,153 @@
+"use client";
+
+import Link from "next/link";
+import { Activity, ArrowUpRight, Clock3, Layers3, Search, SlidersHorizontal, Star } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { formatUsdc } from "../lib/amounts.ts";
+import { displayTime, sourceLabel, timeUntil, type PublicMarket } from "../lib/public.ts";
+import { readMarket } from "../lib/stellar.ts";
+import { marketFigures, selectMarkets, type MarketFilter } from "../lib/trading.ts";
+import { useWatchlist } from "../lib/watchlist.ts";
+import { GlassMarketHero } from "./glass-hero.tsx";
+import { useResource, useSession } from "./shell.tsx";
+
+const filters: MarketFilter[] = ["All markets", "Ending soon", "Tradable", "Pooled", "Settled", "Watching"];
+type Sort = "Ending soon" | "Latest review" | "Newest" | "Question A–Z";
+
+function marketStatus(market: PublicMarket) {
+  if (market.outcome) return market.outcome === "VOID" ? "Voided" : market.outcome + " won";
+  if (market.state === "UNDETERMINED") return "Undetermined";
+  if (Date.now() >= market.closesAt * 1000) return "Waiting for result";
+  return "Open";
+}
+
+function MarketCard({ market, watched, onWatch }: { market: PublicMarket; watched: boolean; onWatch: (id: string) => void }) {
+  const { config, revision } = useSession();
+  const [snapshot, setSnapshot] = useState<{ key: string; figures: ReturnType<typeof marketFigures>; collateral?: bigint }>();
+  const status = marketStatus(market);
+  const tradable = market.kind === "Amm";
+  const key = [config.vault, market.id, market.termsHash, market.kind].join(":");
+  const figures = snapshot?.key === key ? snapshot.figures : null;
+  const collateral = snapshot?.key === key ? snapshot.collateral : undefined;
+  const href = "/markets/" + market.id;
+  useEffect(() => {
+    if (!config.vault || status !== "Open") return;
+    let active = true;
+    let reading = false;
+    async function refresh() {
+      if (reading) return;
+      reading = true;
+      try {
+        const chain = await readMarket(config, market.id);
+        const matches = chain?.termsHash === market.termsHash && chain.kind === market.kind && !chain.outcome;
+        if (active) setSnapshot({ key, figures: marketFigures(matches ? chain : null), collateral: matches ? chain?.collateral : undefined });
+      } catch {
+        if (active) setSnapshot(previous => previous?.key === key ? previous : { key, figures: null, collateral: undefined });
+      } finally {
+        reading = false;
+      }
+    }
+    void refresh();
+    const timer = setInterval(refresh, 15_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [config, key, market.id, market.kind, market.termsHash, revision, status]);
+
+  return <article className="market-card">
+    <div className="card-meta">
+      <span className={"market-mark " + (tradable ? "trade" : "pool")}>{tradable ? <Activity size={19} /> : <Layers3 size={19} />}</span>
+      <span className="subtle">{sourceLabel[market.terms.source_kind]}</span>
+      <button type="button" className={"watch-button" + (watched ? " on" : "")} aria-pressed={watched}
+        aria-label={(watched ? "Stop watching " : "Watch ") + market.terms.question}
+        onClick={event => { event.preventDefault(); onWatch(market.id); }}>
+        <Star size={16} fill={watched ? "currentColor" : "none"} />
+      </button>
+    </div>
+    <h2><Link href={href}>{market.terms.question}</Link></h2>
+    {status === "Open" && <>
+      {figures && <div className="card-probability" aria-hidden="true"><span style={{ width: figures.yes + "%" }} /></div>}
+      <div className="card-sides">
+        <Link className="yes" href={href + "?side=yes#order"}>Yes {figures ? figures.yes + (tradable ? "¢" : "%") : ""}</Link>
+        <Link className="no" href={href + "?side=no#order"}>No {figures ? figures.no + (tradable ? "¢" : "%") : ""}</Link>
+      </div>
+      {figures && <small className="subtle">{tradable ? "Indicative share price" : "Share of stakes"}{collateral !== undefined ? " · " + formatUsdc(collateral) + " USDC" : ""}</small>}
+    </>}
+    <div className="card-bottom">
+      <span title={displayTime(market.closesAt)}><Clock3 size={14} />{status === "Open" ? "Closes in " + timeUntil(market.closesAt) : status}</span>
+      <Link href={href} aria-label="Open market"><ArrowUpRight size={17} /></Link>
+    </div>
+  </article>;
+}
+
+export function MarketBoard({ glass = false }: { glass?: boolean }) {
+  const { config, owner } = useSession();
+  const { watching, toggle } = useWatchlist();
+  const { data, error } = useResource<PublicMarket[]>("/api/markets", 9_000);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [filter, setFilter] = useState<MarketFilter>("All markets");
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>("Ending soon");
+  const [limit, setLimit] = useState(12);
+  const markets = data ?? [];
+  const open = markets.filter(row => marketStatus(row) === "Open").length;
+  const reviewing = markets.filter(row => !row.outcome && Date.now() >= row.closesAt * 1000).length;
+  const settled = markets.filter(row => !!row.outcome).length;
+  const rows = (() => {
+    const selected = selectMarkets(markets, filter, query, Math.floor(Date.now() / 1000))
+      .filter(market => filter !== "Watching" || watching.has(market.id));
+    if (sort === "Question A–Z") return [...selected].sort((a, b) => a.terms.question.localeCompare(b.terms.question));
+    if (sort === "Latest review") return [...selected].sort((a, b) => b.resolveBy - a.resolveBy || b.closesAt - a.closesAt);
+    if (sort === "Newest") return [...selected].sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
+    return selected;
+  })();
+
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target;
+      if (event.key === "/" && !(target instanceof Element && target.closest("input,textarea,select,[contenteditable=true]"))) {
+        event.preventDefault();
+        searchInput.current?.focus();
+      }
+      if (event.key === "Escape" && document.activeElement === searchInput.current && query) {
+        setQuery("");
+        setLimit(12);
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [query]);
+
+  return <>
+    {glass ? <GlassMarketHero open={open} reviewing={reviewing} settled={settled} total={markets.length} loading={!data && !error} /> : <section className="page-heading market-heading">
+      <div><span className="eyebrow">LIVE ON STELLAR TESTNET</span><h1>Prediction markets</h1><p>Take a side on a real-world question. Every market is bound to published rules and settles from the source.</p></div>
+      {!!open && <div className="open-count"><span />{open} open {open === 1 ? "market" : "markets"}</div>}
+    </section>}
+    <div className="board-toolbar" id="market-index">
+      <div className="filters" aria-label="Filter markets">{filters.map(value => <button key={value}
+        className={value === filter ? "selected" : ""} aria-pressed={value === filter} onClick={() => { setFilter(value); setLimit(12); }}>{value}</button>)}</div>
+      <div className="board-tools">
+        <label className="sort-select"><SlidersHorizontal size={15} /><select aria-label="Sort markets" value={sort} onChange={event => { setSort(event.target.value as Sort); setLimit(12); }}>
+          <option>Ending soon</option><option>Latest review</option><option>Newest</option><option>Question A–Z</option>
+        </select></label>
+        <label className="search"><Search size={17} /><input ref={searchInput} type="search" aria-label="Search markets" aria-keyshortcuts="/"
+          placeholder="Search markets  /" value={query} onChange={event => { setQuery(event.target.value); setLimit(12); }} /></label>
+      </div>
+    </div>
+    {error && <p className="inline-error" role="alert">{error}</p>}
+    {data && rows.length === 0 && <section className="empty-state"><Layers3 size={30} />
+      <h2>{markets.length ? "No matching markets" : "No markets yet"}</h2>
+      <p>{filter === "Watching" ? "Star a market to keep it here while you research the rules."
+        : markets.length ? "Try a different search or market type." : "When the curator publishes the next question, it will appear here with its full rulebook and live odds."}</p>
+      {markets.length > 0 && (query || filter !== "All markets") && <button className="button" onClick={() => {
+        setQuery("");
+        setFilter("All markets");
+        setLimit(12);
+      }}>Clear filters</button>}
+      {!!config.curator && owner === config.curator && <Link className="button primary" href="/admin">Create a market</Link>}
+    </section>}
+    {!data && !error && <p role="status" className="empty-state">Loading markets…</p>}
+    {rows.length > 0 && <div className="market-grid">{rows.slice(0, limit).map(market => <MarketCard key={market.id}
+      market={market} watched={watching.has(market.id)} onWatch={toggle} />)}</div>}
+    {rows.length > limit && <button className="button load-more" onClick={() => setLimit(value => value + 12)}>Show more markets</button>}
+  </>;
+}

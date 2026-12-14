@@ -1,0 +1,24 @@
+{
+  "network": "genlayer-studio-dev",
+  "chainId": 61997,
+  "rpcUrl": "https://studio-dev.genlayer.com/api",
+  "contract": "MarketResolution",
+  "resolver": "0x766DD406DD31E01CE03E3Be58F8bEDD198dA4c85",
+  "operator": "0xFf1670158f2c6A7C90a039004f85033973f6ca9d",
+  "submission": "0x514361b51297a5cbee377f45c1bc0a442e29a1a935294a2b95afe81c7d0478ee",
+  "protocolTransaction": "0x514361b51297a5cbee377f45c1bc0a442e29a1a935294a2b95afe81c7d0478ee",
+  "lifecycle": "finalized",
+  "outcome": "accepted",
+  "execution": "FINISHED_WITH_RETURN",
+  "createdAt": "2026-12-14T14:02:00.000000+00:00",
+  "runnerHeader": "# v0.4.0\n# { \"Depends\": \"py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0\" }",
+  "liveResolution": {
+    "marketId": "3244610",
+    "marketKey": "f1aba98f1cb57dc380113b91e01d38a67ab71b9d8341c2c6830bbef91e16b924:CDUX3WSGZKO5D3QCEHH4J5X3SDZKO6SMNYG5P3FATCV7ISGQNWG3IM3M:1",
+    "submission": "0x09026e4b2f3aadd350aad5093b29506a353546ac1ee1aa630c28e193481f0ead",
+    "state": "finalized",
+    "outcome": "NO",
+    "evidenceHash": "6baa6d5987fb1e6c7ded829e83bd258a67b576b6aefd7d23bb14f53ae1ddd798"
+  },
+  "verifiedAt": "2026-12-14"
+}

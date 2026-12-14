@@ -1,0 +1,382 @@
+<div align="center">
+
+# Verdict
+
+**The prediction market that settles itself.**
+
+One Stellar USDC vault · a unique deposit address for every trader · GenLayer-reviewed outcomes · immediate winner payouts · CCTP withdrawals to Base and Arbitrum.
+
+[Live app](https://verdict-markets.vercel.app) · [API health](https://verdict-markets.vercel.app/api/config) · [Architecture](#architecture) · [Deployments](#live-testnet-deployments) · [Verification](#verification) · [Security](#security-model)
+
+[![Verify](https://github.com/TS-mfon/verdict/actions/workflows/ci.yml/badge.svg)](https://github.com/TS-mfon/verdict/actions/workflows/ci.yml)
+[![Settlement worker](https://github.com/TS-mfon/verdict/actions/workflows/worker.yml/badge.svg)](https://github.com/TS-mfon/verdict/actions/workflows/worker.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-0c6b4f.svg)](LICENSE)
+
+<sub>Stellar Testnet · Circle USDC + CCTP · GenLayer StudioNext · Next.js 16 · Soroban Rust</sub>
+
+</div>
+
+![Verdict landing page](docs/assets/verdict-landing.png)
+
+> [!WARNING]
+> Verdict is a **testnet preview**, not production custody software. Test funds have no value. The contracts, passkey integration, and hosted relayer have not completed an independent security audit. CCTP withdrawals currently require a funded destination relayer on Base Sepolia and Arbitrum Sepolia.
+
+## Why Verdict
+
+Most prediction markets split the user experience across a bridge, an oracle committee, a manual resolution desk, and a payout queue. Verdict makes the settlement path part of the product:
+
+| Friction | Verdict |
+| --- | --- |
+| Funds scattered across chains and contracts | **One Soroban vault** with a deterministic `W…` muxed contract deposit address per trader |
+| Opaque disputes and retry loops | **GenLayer reads the published source** against canonical, hashed market terms |
+| Winners wait for an operator | **Stellar releases winning balances immediately** after the verified verdict is written |
+| Withdrawals trap USDC on Stellar | **Circle CCTP** delivers native USDC to Base Sepolia or Arbitrum Sepolia |
+| A permanent server is needed to settle | **Vercel serverless API + GitHub Actions worker + repository-dispatch wake-ups** |
+
+The core invariant is simple: **publish the rules first, let the source decide, and make settlement replay-safe.**
+
+## Product tour
+
+### Browse, price, and take a side
+
+Discovery follows the useful parts of Polymarket's model without imitating an order book:
+
+- Search, filter, sort, watch, and deep-link into every market.
+- Pooled markets show stake share; AMM markets show indicative YES/NO share prices.
+- A trade ticket shows exact cost, estimated shares, protected minimum, and potential payout before confirmation.
+- Market pages keep the rules, source, timing, on-chain commitment, position, and review receipt together.
+
+### Deposit once, receive your own address
+
+The vault registers each owner with a sequential account ID and derives a `W…` muxed contract address from the contract address and that ID. Every deposit address resolves to the same deployed vault, so liquidity is pooled while deposits remain attributable.
+
+A plain transfer to the contract without the registered ID is not credited.
+
+### Optional passkey smart account
+
+The app includes an opt-in passkey flow with sponsored Stellar transactions through the Stellar smart-account SDK. It is disabled by default (`NEXT_PUBLIC_SMART_ACCOUNTS=false`) and is not audited for production custody.
+
+### GenLayer is treated as final
+
+- `PENDING` means the source is not final yet; a later scan can start a fresh attempt.
+- `YES`, `NO`, and `VOID` are terminal results.
+- A finalized failed, canceled, or undetermined review becomes terminal `UNDETERMINED` until the refund deadline.
+- Stellar settlement verifies the final receipt, market key, terms hash, attempt ID, evidence hash, and exact decision before writing the outcome.
+
+The deployed StudioNext contract uses the required v0.4 runner header and a non-zero explicit fee envelope. Deployment is rejected when either is missing.
+
+### Outbound CCTP withdrawals
+
+A trader burns USDC through the Stellar CCTP messenger. The Actions worker reads the exact burn receipt, obtains the Circle attestation, and submits the destination mint through a relayer account. The destination mint is only marked final after the receipt consumes the expected Circle nonce and pays the recipient.
+
+**Inbound EVM → Stellar CCTP deposits are not implemented yet.** The current product supports USDC already on Stellar and outbound withdrawals to Base Sepolia and Arbitrum Sepolia. Do not claim one-step deposits from another chain until that path is built and tested.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser[Next.js client] --> API[Vercel API routes]
+    API --> DB[(Shared Postgres journal)]
+    Browser --> Vault[Stellar Soroban vault]
+    Browser --> Wallet[Freighter / passkey smart account]
+    Worker[GitHub Actions worker] --> DB
+    Worker --> Vault
+    Worker --> GenLayer[GenLayer StudioNext resolver]
+    Worker --> StellarRPC[Stellar RPC]
+    Worker --> CCTP[Circle CCTP + destination relayer]
+    Telegram[Telegram bot on Actions] --> API
+    API --> Wake[worker-wake repository dispatch]
+    API --> Terms[market-terms repository dispatch]
+    Wake --> Worker
+    Terms --> Worker
+```
+
+### Settlement sequence
+
+```mermaid
+sequenceDiagram
+    actor Trader
+    participant UI as Verdict
+    participant Vault as Stellar vault
+    participant Worker as Actions worker
+    participant GL as GenLayer
+    participant CCTP as Circle CCTP
+
+    Trader->>UI: Connect wallet or passkey
+    UI->>Vault: register(owner)
+    Vault-->>UI: W… muxed deposit address
+    Trader->>Vault: deposit USDC
+    Trader->>UI: Buy YES / NO
+    UI->>Vault: stake or AMM trade
+    Worker->>GL: Review canonical terms + source
+    GL-->>Worker: Final YES / NO / VOID / UNDETERMINED
+    Worker->>Vault: settle_market(verified receipt)
+    Trader->>Vault: claim payout
+    Trader->>Vault: burn USDC for CCTP
+    Worker->>CCTP: attestation + destination mint
+    CCTP-->>Trader: Native USDC on Base or Arbitrum
+```
+
+### Shared durable journal
+
+Vercel functions and GitHub Actions do not share a filesystem. Hosted runtimes therefore use one transactional Postgres journal:
+
+- content-addressed terms and market commitments;
+- Stellar event cursor and replay protection;
+- market settlement progress and signed transaction recovery;
+- owner-scoped withdrawal history;
+- a single worker lease implemented with an atomic upsert.
+
+Local development and the test suite still use SQLite (`APP_DB_PATH=:memory:` or a temporary file). `APP_DB_PATH` deliberately takes precedence locally; hosted deployments set `DATABASE_URL` and must not set `APP_DB_PATH`.
+
+The Postgres adapter uses row locks for progress updates and transactions for cursor/event ingestion, so an API request cannot overwrite a worker's signed settlement attempt. A live transaction smoke test runs against an isolated schema.
+
+### No-server runtime
+
+The Next.js app is hosted on Vercel. There is no always-on settlement server:
+
+1. A confirmed customer action calls `/api/wake` after the Stellar transaction succeeds.
+2. The route dispatches a bounded `worker-wake` repository event.
+3. GitHub Actions runs one settlement pass, then exits.
+4. A five-minute schedule is the durable fallback if GitHub dispatch is unavailable.
+
+The wake call is an accelerator, never part of transaction success. A failed dispatch releases its rate-limit slot and returns a generic recoverable response.
+
+### Terms relay
+
+The API and worker share terms through Postgres. When a curator stages or confirms a market, the canonical terms and hash are stored before broadcast. A `market-terms` dispatch also wakes the worker immediately; the scheduled pass repairs a missed relay on the next run.
+
+## Live testnet deployments
+
+| Component | Network | Address / identifier |
+| --- | --- | --- |
+| Frontend + API | Vercel Production | <https://verdict-markets.vercel.app> |
+| Soroban vault | Stellar Testnet | `CDUX3WSGZKO5D3QCEHH4J5X3SDZKO6SMNYG5P3FATCV7ISGQNWG3IM3M` |
+| Curator account | Stellar Testnet | `GBA647EK6YTHVZ5THMMZB2LKMJ4BCVZS2HZAEUSOGB4BN5ZQ32CQMEVN` |
+| Settlement relayer | Stellar Testnet | `GDSL47C2UQO6BSPGQG3UQNU2XM2WPL527XAGLCEVKFQTAKAE5BF76SXK` |
+| Test trader | Stellar Testnet | `GBJBIQKRGZUUFTUNA5LHQJTFFOKNE4PDH5ILGOAVIISJOWPK5V2BISGD` |
+| GenLayer resolver | StudioNext (`studio-dev`, chain 61997) | `0x766DD406DD31E01CE03E3Be58F8bEDD198dA4c85` |
+| GenLayer operator | StudioNext | `0xFf1670158f2c6A7C90a039004f85033973f6ca9d` |
+| USDC SAC | Stellar Testnet | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| CCTP TokenMessengerMinter | Stellar Testnet | `CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP` |
+| Vault WASM hash | Stellar Testnet | `9929be89dcfafbde846ede324cb379ef48c44a853569bf4e25c7f7f9e62210e1` |
+| Vault deployment ledger | Stellar Testnet | `6244472` |
+
+Machine-readable receipts live in [`artifacts/deployments`](artifacts/deployments):
+
+- [`stellar-testnet.json`](artifacts/deployments/stellar-testnet.json)
+- [`genlayer-studio-dev.json`](artifacts/deployments/genlayer-studio-dev.json)
+- [`wallets-testnet.json`](artifacts/deployments/wallets-testnet.json) — public addresses only
+
+### Verified live flows
+
+- Vault upload and deploy receipts finalized on Stellar Testnet.
+- Two registrations produce different muxed contract addresses backed by the same vault.
+- Duplicate registration is idempotent.
+- Muxed-address deposit, native withdrawal, and unauthorized `create_market` rejection were exercised live.
+- GenLayer resolved Polymarket market `3244610` to a finalized `NO` with evidence hash `6baa6d5987fb1e6c7ded829e83bd258a67b576b6aefd7d23bb14f53ae1ddd798`.
+- The final GenLayer resolver submission is `0x514361b51297a5cbee377f45c1bc0a442e29a1a935294a2b95afe81c7d0478ee`.
+- The live review submission is `0x09026e4b2f3aadd350aad5093b29506a353546ac1ee1aa630c28e193481f0ead`.
+
+## Repository map
+
+```text
+src/app/                 Next.js pages and API routes
+src/app/landing.tsx      Interactive product dive and live market catalog
+src/app/glass-hero.tsx   Smoked-glass market index and settlement explainer
+src/app/market-board.tsx Discovery, filters, search, watchlist
+src/app/market-detail.tsx Rules, quotes, trade/claim ticket
+src/app/portfolio.tsx    Deposit, positions, CCTP withdrawal, activity
+src/app/admin/page.tsx   Curator imports, staging, creation, resume
+src/lib/                 Stellar, terms, trading, CCTP, passkey, public data
+src/server/              Postgres/SQLite journal, worker, GenLayer, wake dispatch
+contracts/stellar/       Soroban vault and market accounting (26 tests)
+contracts/genlayer/      GenLayer v0.4 resolver and tests (29 tests)
+scripts/                 Deployment, live checks, Telegram, UI/API agents
+.github/workflows/       Verify, settlement worker, Telegram bot
+artifacts/               Deployment manifests, agent reports, audit ledger
+tests/                   Unit, integration, contract fixtures, E2E
+```
+
+## Quick start
+
+### Prerequisites
+
+- Node.js **22.13+**
+- Rust with `wasm32v1-none` for Soroban builds
+- Stellar CLI **30+** for contract deployment
+- Python 3.12 for GenLayer contract tests
+
+### Run locally
+
+```bash
+npm ci
+cp .env.example .env.local
+npm run dev
+```
+
+Open <http://localhost:3000>.
+
+Local routes:
+
+- `/` — interactive dive and live market board
+- `/markets` — market catalog
+- `/markets/[id]` — rules, quote, trade, claim/refund
+- `/portfolio` — deposit, positions, withdrawals, activity
+- `/admin` — curator imports and market creation
+- `/pay/[address]` — validated muxed payment link
+
+### Test with the shared journal
+
+```bash
+DATABASE_URL='postgresql://…' npm run test:postgres
+```
+
+The smoke test creates an isolated schema, exercises terms, replay, conflict rejection, progress updates, owner history, and lease contention, then drops the schema.
+
+## Configuration
+
+Start from [`.env.example`](.env.example). Never commit `.env.local`, private keys, bot tokens, or relayer credentials.
+
+| Group | Keys |
+| --- | --- |
+| Public app | `NEXT_PUBLIC_STELLAR_VAULT`, `NEXT_PUBLIC_CURATOR_ADDRESS`, `NEXT_PUBLIC_RELAYER_ADDRESS`, `NEXT_PUBLIC_STELLAR_RPC_URL` |
+| Shared persistence | `DATABASE_URL` (hosted) or `APP_DB_PATH` (local SQLite) |
+| Stellar runtime | `STELLAR_RPC_URL`, `STELLAR_ARCHIVE_RPC_URL`, `STELLAR_START_LEDGER`, `STELLAR_RELAYER_SECRET` |
+| Curator CLI | `STELLAR_CURATOR_SECRET` |
+| GenLayer | `GENLAYER_NETWORK=studio-dev`, `GENLAYER_RPC_URL`, `GENLAYER_SIGNER_KEY`, `GENLAYER_CONTRACT_ADDRESS`, `GENLAYER_RESOLUTION_LOOKUP=attempt` |
+| CCTP | `BASE_SEPOLIA_RPC_URL`, `ARBITRUM_SEPOLIA_RPC_URL`, `CCTP_EVM_RELAYER_KEY` |
+| GitHub wake | `GITHUB_REPOSITORY`, `GITHUB_DISPATCH_TOKEN`, `APP_ORIGIN` |
+| Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_OFFSET_PATH` |
+| Optional passkeys | `NEXT_PUBLIC_SMART_ACCOUNTS` and smart-account verifier values |
+
+Only `NEXT_PUBLIC_*` values are exposed to the browser. Never prefix a private key or server credential with `NEXT_PUBLIC_`.
+
+### GenLayer StudioNext requirements
+
+The resolver must begin with the v0.4 runner header:
+
+```python
+# v0.4.0
+# { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
+```
+
+The client must also send a non-zero explicit fee envelope. StudioNext sponsors execution, but `FeeValueMustBeNonZero` is still enforced. The worker fetches `estimateTransactionFees()` and retries transient RPC failures.
+
+## Operations
+
+### Settlement worker
+
+```bash
+npm run worker -- --once
+npm run journal:checkpoint
+```
+
+[`worker.yml`](.github/workflows/worker.yml) runs every five minutes and on `worker-wake` / `market-terms` dispatches. It uses the shared `DATABASE_URL`, processes one bounded pass, verifies the journal schema, then exits.
+
+### Telegram bot
+
+```bash
+npm run telegram -- --once
+```
+
+Commands: `/markets`, `/market <id>`, `/portfolio <G…|C…>`, `/review <id>`, `/wake`.
+
+Chats are deny-by-default until their numeric IDs are added to `TELEGRAM_ALLOWED_CHAT_IDS`. The bot workflow polls every five minutes and persists its update offset through Actions cache.
+
+### Contract deployment
+
+```bash
+npm run deploy:stellar
+GENLAYER_NETWORK=studio-dev npm run deploy:genlayer
+```
+
+Deployment scripts write receipts to `artifacts/deployments/`. Treat the finalized GenLayer receipt as canonical; do not accept a pending or unrelated transaction as settlement proof.
+
+## Verification
+
+```bash
+npm run typecheck
+npm test
+npm run test:e2e
+npm run ui-agent
+npm run backend-agent
+npm run build
+npm audit --omit=dev
+
+cargo test --locked --manifest-path contracts/stellar/Cargo.toml
+cargo fmt --manifest-path contracts/stellar/Cargo.toml --check
+cargo clippy --locked --manifest-path contracts/stellar/Cargo.toml --all-targets -- -D warnings
+
+python3 -B -m unittest discover -s contracts/genlayer/tests
+```
+
+| Check | Current result |
+| --- | --- |
+| TypeScript typecheck | clean |
+| Unit / integration | 108 passing |
+| Chromium E2E | 20 passing |
+| Interactive UI agent | 8 scenarios, 37 steps, 0 findings |
+| Backend/API agent | 65 probes, 0 failed |
+| Production build | clean |
+| Production dependency audit | 0 vulnerabilities |
+| Soroban vault | 26 passing |
+| GenLayer resolver | 29 passing |
+| Rust fmt / clippy | clean |
+| Shared Postgres journal | live transactional smoke test passing |
+
+The [`audit ledger`](artifacts/audit-report.md) records fixed bugs, failure traces, and remaining external verification limits.
+
+### Browser and API agents
+
+`npm run ui-agent` launches a disposable local app and drives real Chromium journeys: landing motion, keyboard controls, malformed and valid trades, settlement, deposits, payment links, withdrawals, curator creation, failed relay recovery, delayed configuration, and phone layout. It checks console errors, failed requests, overflow, duplicate IDs, accessible names, image alt text, and expected user-visible outcomes.
+
+`npm run backend-agent` starts isolated Stellar, Circle, and GitHub fixtures and probes publication, replay, owner scoping, imports, fees, wake coalescing, rate limits, concurrent abuse, journal integrity, and secret leaks.
+
+Reports are in [`artifacts`](artifacts). Screenshots are written under `test-results/` and are not committed.
+
+## Security model
+
+> [!CAUTION]
+> Do not use Verdict with real funds. This project has not completed an independent custody or contract audit.
+
+- No secret material belongs in the client, Git history, screenshots, logs, or build output.
+- Settlement requires an exact finalized GenLayer receipt and matching market commitment.
+- Stellar submissions verify the returned receipt against the locally signed XDR envelope.
+- CCTP requires the exact burn message, Circle attestation, destination nonce, and a finalized destination mint.
+- The journal uses idempotent event replay, row locks, a single worker lease, and conflict rejection.
+- `UNDETERMINED` is terminal until the published refund deadline; it is never silently re-rolled.
+- Passkey accounts are opt-in and disabled by default.
+- The API exposes public read data; it does not accept private keys or hold user signing material.
+
+Report suspected vulnerabilities through GitHub's private security advisory flow. Do not publish exploit details or funded-account traces in a public issue.
+
+## Known limitations
+
+- Inbound EVM → Stellar CCTP is not implemented.
+- The CCTP destination relayer still needs gas on Base Sepolia and Arbitrum Sepolia.
+- Telegram requires a bot token and an explicit chat allowlist.
+- The passkey flow needs a hosted acceptance test and an independent review before custody use.
+- The market chart is visit-scoped; there is no server-backed historical volume index yet.
+- StudioNext and Stellar testnet RPCs are intermittently flaky; production clients must retry idempotently.
+
+## Roadmap
+
+- [ ] Implement and verify inbound CCTP deposits from Base and Arbitrum.
+- [ ] Fund and run the complete live path: verdict → settlement → claim → CCTP mint.
+- [ ] Hosted passkey acceptance test.
+- [ ] Historical prices, volume, and server-backed analytics.
+- [ ] Independent security audit and incident-response runbook.
+- [ ] Production deployment with real USDC and operational monitoring.
+
+## Contributing
+
+1. Fork the repository and create a focused branch.
+2. Add a failing test for every behavior change.
+3. Run the full verification block above.
+4. Keep secrets out of commits and use conventional commit messages.
+5. Open a pull request with the test plan and any new deployment receipts.
+
+## License
+
+[MIT](LICENSE) © 2026 Verdict contributors.

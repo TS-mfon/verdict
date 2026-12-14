@@ -1,0 +1,296 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { Orbit, Plus, Wallet, X } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { formatUsdc } from "../lib/amounts.ts";
+import { TESTNET_RPC, stellarExplorer, type AppConfig } from "../lib/config.ts";
+import { connectPasskey as connectPasskeyWallet, createPasskey as createPasskeyWallet, disconnectPasskey, existingPasskey,
+  passkeySupported, rememberWalletMode, storedWalletMode } from "../lib/passkey.ts";
+import { readVaultAccount, type VaultAccount } from "../lib/stellar.ts";
+import { connectWallet, existingWallet, WalletAccountChangedError, walletOperation, type WalletRecorder } from "../lib/wallet.ts";
+import { requestWorkerWake } from "../lib/wake.ts";
+
+export async function getJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const deadline = AbortSignal.timeout(30_000);
+  const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  try {
+    const response = await fetch(url, { cache: "no-store", ...options, signal });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(typeof body?.error === "string" ? body.error : "Could not load the requested data.");
+    }
+    return await response.json() as T;
+  } catch (error) {
+    if (deadline.aborted) throw new Error("This request took too long. Try again.");
+    throw error;
+  }
+}
+
+export function useResource<T>(url: string, interval = 0) {
+  const [result, setResult] = useState<{ url: string; data?: T; error?: string }>();
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    let running = false;
+    async function update() {
+      if (running) return;
+      running = true;
+      try {
+        const next = await getJson<T>(url, { signal: controller.signal });
+        if (!controller.signal.aborted) setResult({ url, data: next });
+      } catch (error) {
+        if (!controller.signal.aborted) setResult(previous => ({ url, data: previous?.url === url ? previous.data : undefined,
+          error: error instanceof Error ? error.message : "Could not load data." }));
+      } finally { running = false; }
+    }
+    void update();
+    const timer = interval > 0 ? setInterval(update, interval) : undefined;
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [url, interval, version]);
+  const current = result?.url === url ? result : undefined;
+  return { data: current?.data, error: current?.error ?? "", refresh: () => setVersion(value => value + 1) };
+}
+
+type Notice = { message: string; error?: boolean; tx?: string };
+type WalletArgs = Parameters<typeof walletOperation>[3];
+class ReportedWalletError extends Error {}
+type Session = {
+  config: AppConfig;
+  configPending: boolean;
+  refreshConfig: () => void;
+  owner: string;
+  walletMode: "extension" | "passkey";
+  busy: string;
+  revision: number;
+  account?: VaultAccount;
+  accountError: string;
+  disconnect: () => void;
+  connect: () => Promise<string | undefined>;
+  connectPasskey: (create?: boolean) => Promise<string | undefined>;
+  passkeyAvailable: boolean;
+  isActiveOwner: (address: string) => boolean;
+  transact: (method: string, label: string, ...args: WalletArgs) => ReturnType<typeof walletOperation>;
+  transactRecorded: (method: string, label: string, args: WalletArgs, record: WalletRecorder) => ReturnType<typeof walletOperation>;
+  publishNotice: (notice: Notice) => void;
+  reportError: (error: unknown, fallback: string) => void;
+};
+
+const defaults: AppConfig = { vault: "", curator: "", relay: "", rpcUrl: TESTNET_RPC, genlayerExplorer: "" };
+const WalletContext = createContext<Session | null>(null);
+const walletPreference = "stellar-markets-connected";
+const stages = { preparing: "Preparing your request…", approve: "Approve in your wallet", confirming: "Waiting for confirmation…" };
+
+export function useSession() {
+  const session = useContext(WalletContext);
+  if (!session) throw new Error("Wallet provider is missing.");
+  return session;
+}
+
+export function shortAddress(address: string) {
+  return address.slice(0, 6) + "…" + address.slice(-5);
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const path = usePathname();
+  const immersive = path === "/";
+  const configResource = useResource<AppConfig>("/api/config");
+  const config = configResource.data ?? defaults;
+  const [owner, setOwner] = useState("");
+  const [walletMode, setWalletMode] = useState<"extension" | "passkey">("extension");
+  const [revision, setRevision] = useState(0);
+  const [notice, setNotice] = useState<Notice>();
+  const [busy, setBusy] = useState("");
+  const activeWallet = useRef("");
+  const operationInProgress = useRef(false);
+  const [balance, setBalance] = useState<{ key: string; value?: VaultAccount; error?: string }>();
+  const accountKey = config.vault + ":" + owner;
+  const walletSnapshot = balance?.key === accountKey ? balance : undefined;
+  const publishNotice = useCallback((value: Notice) => setNotice(value), []);
+  const reportError = useCallback((error: unknown, fallback: string) => {
+    if (!(error instanceof ReportedWalletError)) {
+      setNotice({ message: error instanceof Error ? error.message : fallback, error: true });
+    }
+  }, []);
+  const isActiveOwner = useCallback((address: string) => !!address && activeWallet.current === address, []);
+
+  const setConnected = useCallback((address: string, mode: "extension" | "passkey" = "extension") => {
+    activeWallet.current = address;
+    setOwner(address);
+    setWalletMode(mode);
+    if (address) sessionStorage.setItem(walletPreference, "yes");
+    else sessionStorage.removeItem(walletPreference);
+    if (address) rememberWalletMode(mode);
+  }, []);
+
+  useEffect(() => {
+    if (!sessionStorage.getItem(walletPreference)) return;
+    let active = true;
+    const mode = storedWalletMode();
+    const restore = mode === "passkey" ? existingPasskey(config) : existingWallet();
+    void restore.then(address => {
+      if (active && address && sessionStorage.getItem(walletPreference) && !activeWallet.current) setConnected(address, mode);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [config, setConnected]);
+
+  useEffect(() => {
+    if (!owner) return;
+    let active = true;
+    let checking = false;
+    function update(address: string, message: string) {
+      if (active && isActiveOwner(owner)) {
+        setConnected(address);
+        setNotice({ message, error: true });
+      }
+    }
+    async function refreshWallet() {
+      if (checking || !isActiveOwner(owner)) return;
+      checking = true;
+      try {
+        const address = walletMode === "passkey" ? await existingPasskey(config) : await existingWallet();
+        if (address !== owner) update(address, address
+          ? "Your wallet account changed. Review your request again." : "Reconnect your wallet to continue.");
+      } catch (error) {
+        update("", error instanceof Error ? error.message : "Reconnect your wallet to continue.");
+      } finally {
+        checking = false;
+      }
+    }
+    const timer = setInterval(refreshWallet, 3_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [config, isActiveOwner, owner, setConnected, walletMode]);
+
+  useEffect(() => {
+    if (!owner || !config.vault) return;
+    let active = true;
+    let working = false;
+    async function refresh() {
+      if (working) return;
+      working = true;
+      try {
+        const value = await readVaultAccount(config, owner);
+        if (active) setBalance({ key: accountKey, value });
+      } catch {
+        if (active) setBalance(previous => ({ key: accountKey, value: previous?.key === accountKey ? previous.value : undefined,
+          error: "We could not refresh your balance. Try again in a moment." }));
+      } finally { working = false; }
+    }
+    void refresh();
+    const timer = setInterval(refresh, 15_000);
+    return () => { active = false; clearInterval(timer); };
+  }, [accountKey, owner, config, revision]);
+
+  const connect = useCallback(async () => {
+    if (activeWallet.current) return activeWallet.current;
+    if (operationInProgress.current) return;
+    operationInProgress.current = true;
+    try {
+      setBusy("Connecting your account…");
+      const address = await connectWallet();
+      setConnected(address, "extension");
+      setNotice({ message: "Account connected." });
+      return address;
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : "Wallet connection failed.", error: true });
+    } finally {
+      setBusy("");
+      operationInProgress.current = false;
+    }
+  }, [setConnected]);
+
+  const connectPasskey = useCallback(async (create = false) => {
+    if (activeWallet.current) return activeWallet.current;
+    if (operationInProgress.current) return;
+    operationInProgress.current = true;
+    try {
+      setBusy(create ? "Creating your passkey account…" : "Connecting your passkey…");
+      const session = create
+        ? await createPasskeyWallet(config, "Verdict trader")
+        : await connectPasskeyWallet(config);
+      setConnected(session.owner, "passkey");
+      setNotice({ message: create ? "Passkey account created." : "Passkey account connected." });
+      return session.owner;
+    } catch (error) {
+      setNotice({ message: error instanceof Error ? error.message : "Passkey connection failed.", error: true });
+    } finally {
+      setBusy("");
+      operationInProgress.current = false;
+    }
+  }, [config, setConnected]);
+
+  const disconnect = () => {
+    if (operationInProgress.current) return;
+    if (walletMode === "passkey") void disconnectPasskey(config).finally(() => setConnected("", "passkey"));
+    else setConnected("", "extension");
+    setNotice(undefined);
+  };
+
+  async function runTransaction(method: string, label: string, args: WalletArgs, record?: WalletRecorder) {
+    if (operationInProgress.current) throw new ReportedWalletError("Wait for your current request to finish.");
+    operationInProgress.current = true;
+    setNotice(undefined);
+    setBusy(stages.preparing);
+    try {
+      if (!isActiveOwner(owner)) throw new Error("Connect your account and review your request again.");
+      const receipt = await walletOperation(config, owner, method, args, record, status => setBusy(stages[status]));
+      setRevision(value => value + 1);
+      setNotice({ message: label + " confirmed.", tx: receipt.txHash });
+      void requestWorkerWake(method);
+      return receipt;
+    } catch (error) {
+      if (error instanceof WalletAccountChangedError && isActiveOwner(owner)) setConnected(error.address);
+      const reason = error instanceof Error ? error.message : "";
+      const waiting = /^Confirmation is pending\. Check Stellar transaction ([a-f0-9]{64})/.exec(reason);
+      if (waiting) {
+        setNotice({ message: "We’re still checking your request. Use the same action to check its status.", tx: waiting[1] });
+        throw new ReportedWalletError("Confirmation is still pending.", { cause: error });
+      }
+      const message = /Stellar (rejected|transaction failed|could not prepare)|archived|additional authorization/i.test(reason)
+        ? "This request could not go through. Check your balance and try again." : reason || "We could not complete this request.";
+      setNotice({ message, error: true });
+      throw new ReportedWalletError(message, { cause: error });
+    } finally {
+      setBusy("");
+      operationInProgress.current = false;
+    }
+  };
+
+  return <WalletContext.Provider value={{
+    config, configPending: !configResource.data && !configResource.error, refreshConfig: configResource.refresh,
+    owner, walletMode, busy, revision, account: walletSnapshot?.value, accountError: walletSnapshot?.error ?? "",
+    connect, connectPasskey, passkeyAvailable: passkeySupported(config), disconnect, isActiveOwner, publishNotice, reportError, transactRecorded: runTransaction,
+    transact: (method, label, ...args) => runTransaction(method, label, args),
+  }}>
+    {!immersive && <header className="topbar">
+      <div className="topbar-inner">
+        <Link href="/" className="brand"><span className="brand-icon"><Orbit size={23} /></span><span>Verdict</span></Link>
+        <nav aria-label="Main navigation">
+          <Link href="/markets" aria-current={path === "/markets" || path.startsWith("/markets/") ? "page" : undefined}>Markets</Link>
+          <Link href="/portfolio" aria-current={path === "/portfolio" ? "page" : undefined}>Portfolio</Link>
+          {owner && owner === config.curator && <Link href="/admin" aria-current={path === "/admin" ? "page" : undefined}>Curator</Link>}
+        </nav>
+        <div className="header-actions">
+          <span className="network"><span />Test funds</span>
+          {owner ? <>
+            <Link href="/portfolio" className="button header-wallet"><Wallet size={16} />
+              {walletSnapshot?.value ? formatUsdc(walletSnapshot.value.balance) + " USDC" : "My account"}</Link>
+            <Link href="/portfolio?view=add" className="button primary compact-add"><Plus size={16} /> Add funds</Link>
+          </> : <button className="button primary header-wallet" disabled={!!busy} onClick={() => void connect()}><Wallet size={16} /> Connect account</button>}
+        </div>
+      </div>
+    </header>}
+    <main className={immersive ? "shell landing-shell" : "shell"}>{children}</main>
+    {!immersive && <footer className="footer">
+      <div>Verdict</div>
+      <div>Test funds have no cash value.</div>
+    </footer>}
+    {(notice || busy) && <div role={notice?.error ? "alert" : "status"} className={"toast" + (notice?.error ? " error" : "")}>
+      <span>{busy || notice?.message}</span>
+      {notice?.tx && <a href={stellarExplorer(notice.tx)} target="_blank" rel="noreferrer">Receipt</a>}
+      {!busy && <button aria-label="Dismiss notification" className="icon-button" onClick={() => setNotice(undefined)}><X size={16} /></button>}
+    </div>}
+  </WalletContext.Provider>;
+}

@@ -1,0 +1,56 @@
+name: Verdict Telegram bot
+
+on:
+  schedule:
+    - cron: "2-59/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verdict-telegram-bot
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_ALLOWED_CHAT_IDS: ${{ vars.TELEGRAM_ALLOWED_CHAT_IDS }}
+      TELEGRAM_OFFSET_PATH: .telegram-state/offset.json
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN }}
+      NEXT_PUBLIC_STELLAR_VAULT: ${{ secrets.NEXT_PUBLIC_STELLAR_VAULT }}
+      NEXT_PUBLIC_CURATOR_ADDRESS: ${{ vars.NEXT_PUBLIC_CURATOR_ADDRESS }}
+      NEXT_PUBLIC_RELAYER_ADDRESS: ${{ vars.NEXT_PUBLIC_RELAYER_ADDRESS }}
+      NEXT_PUBLIC_STELLAR_RPC_URL: ${{ vars.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.13.0
+          cache: npm
+      - name: Restore Telegram offset
+        uses: actions/cache/restore@v4
+        with:
+          path: .telegram-state
+          key: verdict-telegram-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            verdict-telegram-
+      - run: npm ci
+      - name: Process queued Telegram updates
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+            npm run telegram -- --once
+          else
+            echo "Skipping Telegram poll: TELEGRAM_BOT_TOKEN is not configured."
+          fi
+      - name: Save Telegram offset
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .telegram-state
+          key: verdict-telegram-${{ github.run_id }}-${{ github.run_attempt }}

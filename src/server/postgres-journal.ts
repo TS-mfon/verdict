@@ -1,0 +1,384 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
+import {
+  JournalDeploymentMismatch,
+  hash32,
+  sha256,
+  withdrawalKey,
+  type Cursor,
+  type Market,
+  type MarketData,
+  type MarketProgress,
+  type PublicMarket,
+  type PublicWithdrawal,
+  type VaultEvent,
+  type Withdrawal,
+  type WithdrawalData,
+  type WithdrawalProgress,
+} from "./journal.ts";
+import type { JournalStore } from "./journal-store.ts";
+
+const { Pool } = pg;
+type Client = pg.PoolClient;
+type Row = { data?: unknown; progress?: unknown; value?: unknown; canonical?: string };
+type Table = "markets" | "withdrawals";
+type Deployment = { vault: string; resolver?: string };
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS metadata (
+    key TEXT PRIMARY KEY,
+    value JSONB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS terms (
+    hash TEXT PRIMARY KEY,
+    canonical TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS markets (
+    id TEXT PRIMARY KEY,
+    data JSONB NOT NULL,
+    progress JSONB NOT NULL,
+    seq BIGSERIAL UNIQUE NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS withdrawals (
+    id TEXT PRIMARY KEY,
+    data JSONB NOT NULL,
+    progress JSONB NOT NULL,
+    seq BIGSERIAL UNIQUE NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS worker_lease (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    token TEXT NOT NULL,
+    expires BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS withdrawals_owner ON withdrawals ((data->>'owner'));
+`;
+
+function publicWithdrawal(withdrawal: Withdrawal): PublicWithdrawal {
+  const { sourceMessage: _sourceMessage, message: _message, attestation: _attestation, mint: _mint,
+    mintHistory: _mintHistory, scanTo: _scan, retryAt: _retryAt, destinationFinalized, ...publicRow } = withdrawal;
+  if (!destinationFinalized && (publicRow.state === "MINTED" || publicRow.destinationTxHash)) {
+    const { destinationTxHash: _candidateHash, ...pending } = publicRow;
+    return { ...pending, state: "MINT_SUBMITTED" };
+  }
+  return publicRow;
+}
+
+function object<T>(value: unknown): T {
+  return typeof value === "string" ? JSON.parse(value) as T : value as T;
+}
+
+export class PostgresJournal implements JournalStore {
+  private readonly pool: pg.Pool;
+  private readonly schema?: string;
+  private ready?: Promise<void>;
+  private closed = false;
+
+  constructor(connectionString: string, options: { schema?: string } = {}) {
+    if (options.schema && !/^[a-z_][a-z0-9_]{0,62}$/.test(options.schema)) {
+      throw new Error("Postgres journal schema must be a lowercase SQL identifier");
+    }
+    this.schema = options.schema;
+    this.pool = new Pool({
+      connectionString,
+      max: 4,
+      connectionTimeoutMillis: 30_000,
+      idleTimeoutMillis: 10_000,
+      allowExitOnIdle: true,
+      application_name: "verdict-journal",
+    });
+    this.pool.on("error", (error) => console.error("Postgres journal pool:", error.message));
+  }
+
+  private initialize() {
+    this.ready ??= (async () => {
+      const client = await this.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(723108671)");
+        if (this.schema) {
+          await client.query(`CREATE SCHEMA IF NOT EXISTS ${this.schema}`);
+          await client.query(`SET LOCAL search_path TO ${this.schema}`);
+        }
+        await client.query(SCHEMA);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    })();
+    return this.ready.catch((error) => {
+      this.ready = undefined;
+      throw error;
+    });
+  }
+
+  private async transaction<T>(work: (client: Client) => Promise<T>): Promise<T> {
+    await this.initialize();
+    const client = await this.connect();
+    try {
+      await client.query("BEGIN");
+      if (this.schema) await client.query(`SET LOCAL search_path TO ${this.schema}`);
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    await this.pool.end();
+  }
+
+  async bindVault(vault: string) {
+    if (!vault) throw new Error("Configure the Stellar vault before opening its journal");
+    await this.transaction(async (client) => {
+      await this.ensureDeployment(client, vault);
+      const deployment = await this.lockDeployment(client);
+      if (deployment.vault !== vault) throw new JournalDeploymentMismatch();
+    });
+  }
+
+  async bindDeployment(vault: string, resolver: string) {
+    if (!vault || !resolver) throw new Error("Configure the Stellar vault and GenLayer resolver before opening their journal");
+    await this.transaction(async (client) => {
+      await this.ensureDeployment(client, vault);
+      const deployment = await this.lockDeployment(client);
+      if (deployment.vault !== vault || (deployment.resolver && deployment.resolver !== resolver)) {
+        throw new JournalDeploymentMismatch();
+      }
+      if (!deployment.resolver) {
+        await client.query("UPDATE metadata SET value = $1::jsonb WHERE key = 'deployment'",
+          [JSON.stringify({ vault, resolver })]);
+      }
+    });
+  }
+
+  async putTerms(termsHash: string, canonicalTerms: string) {
+    const hash = hash32(termsHash);
+    if (sha256(canonicalTerms) !== hash) throw new Error("Terms hash does not match their bytes");
+    const value: unknown = JSON.parse(canonicalTerms);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Terms must be a JSON object");
+    await this.transaction(async (client) => {
+      await client.query("INSERT INTO terms (hash, canonical) VALUES ($1, $2) ON CONFLICT (hash) DO NOTHING",
+        [hash, canonicalTerms]);
+      const stored = await client.query<Row>("SELECT canonical FROM terms WHERE hash = $1", [hash]);
+      if (stored.rows[0]?.canonical !== canonicalTerms) throw new Error("Stored terms differ from the submitted bytes");
+    });
+  }
+
+  async getTerms(termsHash: string) {
+    const result = await this.query<Row>("SELECT canonical FROM terms WHERE hash = $1", [hash32(termsHash)]);
+    return result.rows[0]?.canonical;
+  }
+
+  async getCursor() {
+    await this.initialize();
+    const value = await this.readMetadata("stellar_cursor");
+    return value === undefined ? undefined : object<Cursor>(value);
+  }
+
+  async ingest(events: VaultEvent[], cursor: Cursor) {
+    await this.transaction(async (client) => {
+      await client.query(
+        "INSERT INTO metadata (key, value) VALUES ('stellar_cursor', $1::jsonb) ON CONFLICT (key) DO NOTHING",
+        [JSON.stringify(cursor)],
+      );
+      const row = await client.query<Row>("SELECT value FROM metadata WHERE key = 'stellar_cursor' FOR UPDATE");
+      const previous = object<Cursor>(row.rows[0]!.value);
+      if (cursor.ledger < previous.ledger) throw new Error("Stellar event cursor moved backwards");
+      for (const event of events) await this.ingestEvent(client, event);
+      await client.query("UPDATE metadata SET value = $1::jsonb WHERE key = 'stellar_cursor'",
+        [JSON.stringify(cursor)]);
+    });
+  }
+
+  async recordConfirmedMarket(data: MarketData) {
+    if (!data.sourceTxHash) throw new Error("A confirmed market requires its Stellar creation transaction");
+    const market = { ...data, sourceTxHash: hash32(data.sourceTxHash) };
+    await this.transaction((client) => this.ingestEvent(client, { kind: "market", data: market }));
+  }
+
+  async listMarkets() {
+    return (await this.markets()).map(({ attempt: _attempt, resolution: _resolution, settlement: _settlement,
+      voided: _voided, retryAt: _retryAt, ...market }) => market);
+  }
+
+  async listWithdrawals() {
+    return (await this.withdrawals()).map(publicWithdrawal);
+  }
+
+  async listWithdrawalsByOwner(owner: string, limit = 25) {
+    const result = await this.query<Row>(`
+      SELECT data, progress FROM withdrawals
+      WHERE data->>'owner' = $1 ORDER BY seq DESC LIMIT $2
+    `, [owner, limit]);
+    return result.rows.map((row) => publicWithdrawal({
+      ...object<WithdrawalData>(row.data),
+      ...object<WithdrawalProgress>(row.progress),
+    }));
+  }
+
+  async markets() {
+    return this.readRows<Market>("markets");
+  }
+
+  async withdrawals() {
+    return this.readRows<Withdrawal>("withdrawals");
+  }
+
+  async updateMarket(id: string, patch: Partial<MarketProgress>) {
+    await this.updateProgress("markets", id, patch);
+  }
+
+  async updateWithdrawal(withdrawal: Pick<WithdrawalData, "owner" | "id">, patch: Partial<WithdrawalProgress>) {
+    await this.updateProgress("withdrawals", withdrawalKey(withdrawal), patch);
+  }
+
+  async acquireLease(now: number, duration: number) {
+    const token = randomUUID();
+    const result = await this.query(`
+      INSERT INTO worker_lease (id, token, expires) VALUES (1, $1, $2)
+      ON CONFLICT (id) DO UPDATE SET token = excluded.token, expires = excluded.expires
+      WHERE worker_lease.expires <= $3
+      RETURNING token
+    `, [token, now + duration, now]);
+    return result.rowCount === 1 ? token : undefined;
+  }
+
+  async renewLease(token: string, now: number, duration: number) {
+    const result = await this.query(
+      "UPDATE worker_lease SET expires = $1 WHERE token = $2 AND expires > $3",
+      [now + duration, token, now],
+    );
+    if (result.rowCount !== 1) throw new Error("Worker lease expired");
+  }
+
+  async releaseLease(token: string) {
+    await this.query("DELETE FROM worker_lease WHERE token = $1", [token]);
+  }
+
+  private async query<T extends pg.QueryResultRow = Row>(text: string, values: unknown[] = []) {
+    await this.initialize();
+    const client = await this.connect();
+    try {
+      if (this.schema) await client.query(`SET search_path TO ${this.schema}`);
+      return await client.query<T>(text, values);
+    } finally {
+      client.release();
+    }
+  }
+
+  private async connect() {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        return await this.pool.connect();
+      } catch (error) {
+        lastError = error;
+        if (attempt < 3) await delay(750 * 2 ** attempt);
+      }
+    }
+    throw lastError;
+  }
+
+  private async ensureDeployment(client: Client, vault: string) {
+    await client.query(
+      "INSERT INTO metadata (key, value) VALUES ('deployment', $1::jsonb) ON CONFLICT (key) DO NOTHING",
+      [JSON.stringify({ vault })],
+    );
+  }
+
+  private async lockDeployment(client: Client) {
+    const row = await client.query<Row>("SELECT value FROM metadata WHERE key = 'deployment' FOR UPDATE");
+    return object<Deployment>(row.rows[0]!.value);
+  }
+
+  private async readMetadata(key: string) {
+    const row = await this.query<Row>("SELECT value FROM metadata WHERE key = $1", [key]);
+    return row.rows[0]?.value;
+  }
+
+  private async ingestEvent(client: Client, event: VaultEvent) {
+    if (event.kind === "withdrawal") {
+      await this.insert(client, "withdrawals", withdrawalKey(event.data), event.data, { state: "BURNED" });
+      return;
+    }
+    await this.insert(client, "markets", event.data.id, event.data, { state: "OPEN" });
+    if (event.kind !== "settlement") return;
+    const current = await this.lockProgress<MarketProgress>(client, "markets", event.data.id);
+    if (current.value.state === "SETTLED" && (current.value.outcome !== event.settlement.outcome
+      || current.value.genlayerTx !== event.settlement.genlayerTx
+      || current.value.evidenceHash !== event.settlement.evidenceHash
+      || (current.value.settlementTx && current.value.settlementTx !== event.settlement.settlementTx))) {
+      throw new Error(`Conflicting Stellar settlement for market ${event.data.id}`);
+    }
+    const candidate = current.value.resolution;
+    const evidence = candidate && candidate.evidenceHash === event.settlement.evidenceHash
+      && candidate.genlayerTx === event.settlement.genlayerTx && candidate.outcome === event.settlement.outcome
+      ? candidate.evidence : current.value.evidence;
+    await this.writeProgress(client, "markets", event.data.id, current.progress, {
+      ...event.settlement, genlayerTx: event.settlement.genlayerTx, evidenceHash: event.settlement.evidenceHash,
+      state: "SETTLED", evidence, attempt: undefined, resolution: undefined, settlement: undefined, voided: undefined,
+      retryAt: undefined, error: undefined,
+    });
+  }
+
+  private async insert(client: Client, table: Table, id: string, data: MarketData | WithdrawalData,
+    progress: MarketProgress | WithdrawalProgress) {
+    const row = await client.query<Row>(`SELECT data FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+    if (!row.rows.length) {
+      await client.query(`INSERT INTO ${table} (id, data, progress) VALUES ($1, $2::jsonb, $3::jsonb)`,
+        [id, JSON.stringify(data), JSON.stringify(progress)]);
+      return;
+    }
+    const existing = object<Record<string, unknown>>(row.rows[0]!.data);
+    const conflict = Object.entries(data).some(([key, value]) =>
+      value !== undefined && existing[key] !== undefined && existing[key] !== value);
+    if (conflict) throw new Error(`Conflicting vault event for ${table} ${id}`);
+    if (!existing.sourceTxHash && data.sourceTxHash) {
+      await client.query(`UPDATE ${table} SET data = $1::jsonb WHERE id = $2`,
+        [JSON.stringify({ ...existing, sourceTxHash: data.sourceTxHash }), id]);
+    }
+  }
+
+  private async readRows<T>(table: Table) {
+    const rows = await this.query<Row>(`SELECT data, progress FROM ${table} ORDER BY seq`);
+    return rows.rows.map((row) => ({
+      ...object<Record<string, unknown>>(row.data),
+      ...object<Record<string, unknown>>(row.progress),
+    }) as T);
+  }
+
+  private async lockProgress<T extends MarketProgress | WithdrawalProgress>(client: Client, table: Table, id: string) {
+    const row = await client.query<Row>(`SELECT progress FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+    if (!row.rows.length) throw new Error(`Unknown ${table} ${id}`);
+    const value = object<T>(row.rows[0]!.progress);
+    return { progress: JSON.stringify(value), value };
+  }
+
+  private async writeProgress(client: Client, table: Table, id: string, previous: string,
+    patch: Partial<MarketProgress | WithdrawalProgress>) {
+    const next = JSON.parse(previous) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete next[key];
+      else next[key] = value;
+    }
+    await client.query(`UPDATE ${table} SET progress = $1::jsonb WHERE id = $2`, [JSON.stringify(next), id]);
+  }
+
+  private async updateProgress(table: Table, id: string, patch: Partial<MarketProgress | WithdrawalProgress>) {
+    await this.transaction(async (client) => {
+      const current = await this.lockProgress(client, table, id);
+      await this.writeProgress(client, table, id, current.progress, patch);
+    });
+  }
+}

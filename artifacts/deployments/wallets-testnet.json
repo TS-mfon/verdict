@@ -1,0 +1,41 @@
+{
+  "network": "testnet",
+  "note": "Public addresses only. Private keys live in the local, git-ignored .env.local.",
+  "wallets": [
+    {
+      "role": "stellar-curator",
+      "address": "GBA647EK6YTHVZ5THMMZB2LKMJ4BCVZS2HZAEUSOGB4BN5ZQ32CQMEVN",
+      "funded": true,
+      "assets": ["XLM", "testnet USDC"],
+      "notes": "Deploys and operates the Stellar vault."
+    },
+    {
+      "role": "stellar-settlement-relayer",
+      "address": "GDSL47C2UQO6BSPGQG3UQNU2XM2WPL527XAGLCEVKFQTAKAE5BF76SXK",
+      "funded": true,
+      "assets": ["XLM"],
+      "notes": "Settles resolved markets and submits CCTP withdrawals."
+    },
+    {
+      "role": "stellar-test-trader",
+      "address": "GBJBIQKRGZUUFTUNA5LHQJTFFOKNE4PDH5ILGOAVIISJOWPK5V2BISGD",
+      "funded": true,
+      "assets": ["XLM", "testnet USDC"],
+      "notes": "Automated end-to-end trading and withdrawal tests."
+    },
+    {
+      "role": "genlayer-operator",
+      "address": "0xFf1670158f2c6A7C90a039004f85033973f6ca9d",
+      "funded": true,
+      "assets": ["Studio execution credits"],
+      "notes": "StudioNext sponsors execution; an explicit non-zero fee envelope is still required."
+    },
+    {
+      "role": "cctp-destination-relayer",
+      "address": "0x5947A1ebAfa05847afC1a5BB73192f041d371D61",
+      "funded": false,
+      "assets": [],
+      "notes": "Needs Base Sepolia and Arbitrum Sepolia gas ETH for destination attestation relays."
+    }
+  ]
+}
