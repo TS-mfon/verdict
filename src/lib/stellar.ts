@@ -4,6 +4,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { TESTNET_RPC, USDC_ISSUER } from "./config.ts";
 import type { AppConfig } from "./config.ts";
+import { retryTransient } from "./retry.ts";
 
 export type Side = "Yes" | "No";
 export type MarketKind = "Pooled" | "Amm";
@@ -87,7 +88,7 @@ function server(url: string) {
 }
 
 export async function assertTestnet(client: rpc.Server) {
-  if ((await client.getNetwork()).passphrase !== Networks.TESTNET) throw new Error("Use a Stellar Testnet RPC.");
+  if ((await retryTransient(() => client.getNetwork())).passphrase !== Networks.TESTNET) throw new Error("Use a Stellar Testnet RPC.");
 }
 
 export function newStellarRpc(url = TESTNET_RPC) {
@@ -101,8 +102,8 @@ function transaction(account: Account, operation: xdr.Operation) {
 
 export async function prepareOperation(client: rpc.Server, source: string, operation: xdr.Operation) {
   await assertTestnet(client);
-  const draft = transaction(await client.getAccount(source), operation);
-  const simulation = await client.simulateTransaction(draft);
+  const draft = transaction(await retryTransient(() => client.getAccount(source)), operation);
+  const simulation = await retryTransient(() => client.simulateTransaction(draft));
   if (rpc.Api.isSimulationRestore(simulation)) throw new Error("This operation needs archived Stellar state restored.");
   if (!rpc.Api.isSimulationSuccess(simulation)) throw new Error("Stellar could not prepare this transaction. Check the market, balance, and wallet trustline.");
   if (simulation.result?.auth.some(entry => entry.credentials.type !== "sorobanCredentialsSourceAccount")) {
@@ -113,7 +114,7 @@ export async function prepareOperation(client: rpc.Server, source: string, opera
 
 export async function submitStellar(client: rpc.Server, signed: Transaction) {
   const hash = toHex(signed.hash())!;
-  const submitted = await client.sendTransaction(signed).catch(() => undefined);
+  const submitted = await retryTransient(() => client.sendTransaction(signed)).catch(() => undefined);
   if (submitted?.status === "ERROR") throw new Error("Stellar rejected the transaction.");
   for (let attempt = 0; attempt < 20; attempt++) {
     const receipt = await client.getTransaction(hash).catch(() => undefined);

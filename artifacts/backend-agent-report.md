@@ -1,10 +1,10 @@
 # Verdict backend agent report
-Generated: 2026-12-14T17:40:28.810Z
+Generated: 2026-12-15T06:31:40.371Z
 Target: http://127.0.0.1:3221
 ## Summary
 - Steps: **65** (65 passed, 0 failed)
 - Findings: **0**
-- Journal: 4 terms, 4 markets, 3 withdrawals, 45056 bytes
+- Journal: 4 terms, 4 markets, 3 withdrawals, 61440 bytes
 ## config
 
 - PASS — Configuration endpoint returns public deployment data: Expected behavior observed.

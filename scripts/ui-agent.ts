@@ -210,20 +210,21 @@ async function scenarioLanding(browser: Browser) {
     await go(page, "/");
     await page.evaluate("(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()");
     const before = await text(page.locator(".chapter-label"));
+    const beforePosition = Number(await page.evaluate("document.querySelector('.dive-canvas')?.dataset.divePosition || 'NaN'"));
     for (let press = 0; press < 3; press++) await page.keyboard.press("ArrowUp");
     const deadline = Date.now() + 2_000;
-    let after = before;
-    while (Date.now() < deadline && after === before) {
+    let position = beforePosition;
+    while (Date.now() < deadline && !(position < beforePosition - 0.2)) {
       await page.waitForTimeout(50);
-      after = await text(page.locator(".chapter-label"));
+      position = Number(await page.evaluate("document.querySelector('.dive-canvas')?.dataset.divePosition || 'NaN'"));
     }
-    if (before === after) {
+    if (!(position < beforePosition - 0.2)) {
       const y = await page.evaluate("scrollY") as number;
       const active = await page.evaluate("document.activeElement?.tagName || ''") as string;
       const toggle = await page.evaluate("document.querySelector('.dive-toggle')?.textContent?.trim() || ''") as string;
-      throw new Error(`ArrowUp did not move the dive: label=${after}, y=${y}, active=${active}, toggle=${toggle}`);
+      throw new Error(`ArrowUp did not move the dive: before=${beforePosition}, after=${position}, y=${y}, active=${active}, toggle=${toggle}`);
     }
-    return `${before} → ${after}`;
+    return `${before}: dive position ${beforePosition.toFixed(2)} → ${position.toFixed(2)}`;
   });
   screenshots.push(await capture(page, scenario, "landing"));
   await finishScenario(scenario, run.viewport, page, run.log, screenshots);
@@ -237,7 +238,13 @@ async function scenarioMarkets(browser: Browser) {
   await note(scenario, "Open the glass market index", async () => {
     await go(page, "/markets");
     await visible(page.getByRole("heading", { name: "Prediction markets" }));
-    const open = await text(page.locator(".glass-metric").filter({ hasText: "Open" }).locator("strong"));
+    const openMetric = page.locator(".glass-metric").filter({ hasText: "Open" }).locator("strong");
+    const deadline = Date.now() + 5_000;
+    let open = await text(openMetric);
+    while (Date.now() < deadline && open === "—") {
+      await page.waitForTimeout(50);
+      open = await text(openMetric);
+    }
     if (open !== "1") throw new Error(`Expected one open fixture market, saw ${open}.`);
     return "Hero metrics and heading rendered.";
   });
@@ -247,10 +254,16 @@ async function scenarioMarkets(browser: Browser) {
     await visible(page.getByText("Terms first", { exact: true }));
     return "Five-step settlement view visible.";
   });
-  probe(scenario, "Escape closes the settlement explainer", await page.keyboard.press("Escape").then(async () => {
-    await page.waitForTimeout(250);
-    return page.getByText("Terms first", { exact: true }).isHidden();
-  }), "Escape is the expected dismissal key for a full-surface view and should return focus to How settlement works.", "low");
+  await note(scenario, "Escape closes the settlement explainer", async () => {
+    await page.keyboard.press("Escape");
+    const ariaHidden = await page.locator(".glass-definitions").getAttribute("aria-hidden");
+    await page.getByText("Terms first", { exact: true }).waitFor({ state: "hidden", timeout: 2_000 });
+    await page.waitForTimeout(50);
+    const focused = await page.evaluate("document.activeElement?.textContent?.trim() || ''") as string;
+    if (ariaHidden !== "true") throw new Error(`The explainer stayed exposed to assistive technology: aria-hidden=${ariaHidden}.`);
+    if (!/How settlement works/.test(focused)) throw new Error(`Escape returned focus to ${focused || "nothing"}.`);
+    return "Escape hid the explainer and returned focus to How settlement works.";
+  });
   await note(scenario, "Back returns focus to the index control", async () => {
     await page.getByRole("button", { name: /How settlement works/ }).click();
     await visible(page.getByText("Terms first", { exact: true }));

@@ -17,12 +17,12 @@ const chapters = [
 ];
 
 const stages = [
-  { label: "DEPOSIT", tone: "#7cf0c2", value: "+ USDC", detail: "one-time funding" },
-  { label: "STELLAR VAULT", tone: "#72d7ff", value: "1 contract", detail: "shared liquidity" },
-  { label: "YOUR ADDRESS", tone: "#b9a7ff", value: "W…", detail: "muxed deposit id" },
-  { label: "GENLAYER", tone: "#ffc46b", value: "REVIEW", detail: "source-grounded verdict" },
-  { label: "CCTP", tone: "#86a9ff", value: "BASE / ARB", detail: "native USDC out" },
-  { label: "PAYOUT", tone: "#ff8fb8", value: "SETTLED", detail: "claim immediately" },
+  { label: "DEPOSIT", tone: "#7cf0c2", value: "+ USDC", detail: "one-time funding", image: "/landing/deposit.jpg" },
+  { label: "STELLAR VAULT", tone: "#72d7ff", value: "1 contract", detail: "shared liquidity", image: "/landing/address.jpg" },
+  { label: "YOUR ADDRESS", tone: "#b9a7ff", value: "W…", detail: "muxed deposit id", image: "/landing/route.jpg" },
+  { label: "GENLAYER", tone: "#ffc46b", value: "REVIEW", detail: "source-grounded verdict", image: "/landing/review.jpg" },
+  { label: "CCTP", tone: "#86a9ff", value: "BASE / ARB", detail: "native USDC out", image: "/landing/payout.jpg" },
+  { label: "PAYOUT", tone: "#ff8fb8", value: "SETTLED", detail: "claim immediately", image: "/landing/repeat.jpg" },
 ];
 
 type Node = { x: number; y: number; vx: number; vy: number; size: number; tone: string };
@@ -38,7 +38,8 @@ function rounded(context: CanvasRenderingContext2D, x: number, y: number, width:
   context.closePath();
 }
 
-function drawDive(canvas: HTMLCanvasElement, position: number, pointer: { x: number; y: number }, reduced: boolean) {
+function drawDive(canvas: HTMLCanvasElement, position: number, pointer: { x: number; y: number }, reduced: boolean,
+  images: HTMLImageElement[]) {
   const context = canvas.getContext("2d", { alpha: false });
   if (!context) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(9_500_000 / Math.max(1, innerWidth * innerHeight)));
@@ -103,6 +104,23 @@ function drawDive(canvas: HTMLCanvasElement, position: number, pointer: { x: num
     context.fillStyle = panel;
     context.fillRect(x, y, side, side);
 
+    const photo = images[stageIndex];
+    if (photo?.complete && photo.naturalWidth > 0) {
+      const scale = Math.max(side / photo.naturalWidth, side / photo.naturalHeight);
+      const photoWidth = photo.naturalWidth * scale;
+      const photoHeight = photo.naturalHeight * scale;
+      context.save();
+      context.globalAlpha = depth === 0 ? 0.82 : Math.max(0.34, 0.62 - depth * 0.028);
+      context.drawImage(photo, x + (side - photoWidth) / 2, y + (side - photoHeight) / 2, photoWidth, photoHeight);
+      context.restore();
+      const veil = context.createLinearGradient(x, y, x, y + side);
+      veil.addColorStop(0, "rgba(4,8,10,.38)");
+      veil.addColorStop(0.52, "rgba(4,8,10,.55)");
+      veil.addColorStop(1, "rgba(3,5,7,.88)");
+      context.fillStyle = veil;
+      context.fillRect(x, y, side, side);
+    }
+
     const halo = context.createRadialGradient(cx, cy, ring * 0.22, cx, cy, side * 0.72);
     halo.addColorStop(0, "rgba(255,255,255,0.015)");
     halo.addColorStop(0.6, stage.tone + "18");
@@ -117,7 +135,7 @@ function drawDive(canvas: HTMLCanvasElement, position: number, pointer: { x: num
     context.stroke();
 
     const ratio = side / base;
-    const contentAlpha = ratio <= 1 ? 1 : Math.max(0, 1 - (ratio - 1) * 1.7);
+    const contentAlpha = depth === 0 ? (ratio <= 1.02 ? 1 : Math.max(0, 1 - (ratio - 1.02) * 6.5)) : 0;
     context.globalAlpha = contentAlpha;
     context.strokeStyle = "rgba(255,255,255,0.08)";
     context.beginPath();
@@ -222,6 +240,7 @@ function drawDive(canvas: HTMLCanvasElement, position: number, pointer: { x: num
 export function SignalDive() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const frame = useRef(0);
+  const images = useRef<HTMLImageElement[]>([]);
   const position = useRef(3.4);
   const speed = useRef(0.045);
   const paused = useRef(false);
@@ -231,6 +250,15 @@ export function SignalDive() {
   const [pausedUi, setPausedUi] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const { owner, config, connect, connectPasskey, passkeyAvailable, account, walletMode } = useSession();
+
+  useEffect(() => {
+    images.current = stages.map(stage => {
+      const image = new Image();
+      image.decoding = "async";
+      image.src = stage.image;
+      return image;
+    });
+  }, []);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -258,7 +286,8 @@ export function SignalDive() {
       }
       const next = Math.floor(position.current / 2.15) % chapters.length;
       setChapter(current => current === next ? current : next);
-      drawDive(element, position.current, pointer.current, reduced);
+      element.dataset.divePosition = position.current.toFixed(3);
+      drawDive(element, position.current, pointer.current, reduced, images.current);
       frame.current = requestAnimationFrame(tick);
     };
     frame.current = requestAnimationFrame(tick);
@@ -370,6 +399,7 @@ export function SignalDive() {
       <div className="landing-links" aria-label="Product links">
         <a href="#markets">Markets</a>
         <a href="#how-it-works">How it settles</a>
+        <Link href="/admin">Admin</Link>
       </div>
       <Link href="/" className="landing-wordmark" aria-label="Verdict home">
         <span>VERDICT</span>

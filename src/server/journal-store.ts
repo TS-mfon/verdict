@@ -1,4 +1,5 @@
 import { journalPath } from "../lib/server-config.ts";
+import type { MarketMetadata } from "../lib/market-metadata.ts";
 import {
   Journal,
   type Cursor,
@@ -25,10 +26,13 @@ export interface JournalStore {
   bindDeployment(vault: string, resolver: string): Promise<void>;
   putTerms(termsHash: string, canonicalTerms: string): Promise<void>;
   getTerms(termsHash: string): Promise<string | undefined>;
+  getTermsMany(termsHashes: string[]): Promise<Map<string, string>>;
   getCursor(): Promise<Cursor | undefined>;
   ingest(events: VaultEvent[], cursor: Cursor): Promise<void>;
   recordConfirmedMarket(data: MarketData): Promise<void>;
   listMarkets(): Promise<PublicMarket[]>;
+  upsertMarketMetadata(metadata: MarketMetadata): Promise<void>;
+  listMarketMetadata(): Promise<MarketMetadata[]>;
   listWithdrawals(): Promise<PublicWithdrawal[]>;
   listWithdrawalsByOwner(owner: string, limit?: number): Promise<PublicWithdrawal[]>;
   markets(): Promise<Market[]>;
@@ -48,10 +52,20 @@ export class LocalJournal implements JournalStore {
   async bindDeployment(vault: string, resolver: string) { this.journal.bindDeployment(vault, resolver); }
   async putTerms(termsHash: string, canonicalTerms: string) { this.journal.putTerms(termsHash, canonicalTerms); }
   async getTerms(termsHash: string) { return this.journal.getTerms(termsHash); }
+  async getTermsMany(termsHashes: string[]) {
+    const terms = new Map<string, string>();
+    for (const hash of termsHashes) {
+      const canonical = this.journal.getTerms(hash);
+      if (canonical) terms.set(hash, canonical);
+    }
+    return terms;
+  }
   async getCursor() { return this.journal.getCursor(); }
   async ingest(events: VaultEvent[], cursor: Cursor) { this.journal.ingest(events, cursor); }
   async recordConfirmedMarket(data: MarketData) { this.journal.recordConfirmedMarket(data); }
   async listMarkets() { return this.journal.listMarkets(); }
+  async upsertMarketMetadata(metadata: MarketMetadata) { this.journal.upsertMarketMetadata(metadata); }
+  async listMarketMetadata() { return this.journal.listMarketMetadata(); }
   async listWithdrawals() { return this.journal.listWithdrawals(); }
   async listWithdrawalsByOwner(owner: string, limit?: number) { return this.journal.listWithdrawalsByOwner(owner, limit); }
   async markets() { return this.journal.markets(); }

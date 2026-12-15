@@ -146,6 +146,12 @@ The wake call is an accelerator, never part of transaction success. A failed dis
 
 The API and worker share terms through Postgres. When a curator stages or confirms a market, the canonical terms and hash are stored before broadcast. A `market-terms` dispatch also wakes the worker immediately; the scheduled pass repairs a missed relay on the next run.
 
+### Hourly Polymarket catalog
+
+[`market-sync.yml`](.github/workflows/market-sync.yml) runs at minute 17 of every hour. It reads live, open binary markets from Polymarket Gamma, creates a Stellar market for each unseen source event through the configured curator, and refreshes mutable display metadata (image, 24-hour volume, liquidity, and YES/NO quotes) without rewriting the committed question or rules. The curator can also queue the same sync from `/admin`.
+
+The sync is idempotent by `(source, source_id)`: a retry updates metadata and never creates a duplicate market. If a creation fails, the remaining markets still refresh and the failure is returned in the bounded sync summary.
+
 ## Live testnet deployments
 
 | Component | Network | Address / identifier |
@@ -247,6 +253,8 @@ Start from [`.env.example`](.env.example). Never commit `.env.local`, private ke
 | GenLayer | `GENLAYER_NETWORK=studio-dev`, `GENLAYER_RPC_URL`, `GENLAYER_SIGNER_KEY`, `GENLAYER_CONTRACT_ADDRESS`, `GENLAYER_RESOLUTION_LOOKUP=attempt` |
 | CCTP | `BASE_SEPOLIA_RPC_URL`, `ARBITRUM_SEPOLIA_RPC_URL`, `CCTP_EVM_RELAYER_KEY` |
 | GitHub wake | `GITHUB_REPOSITORY`, `GITHUB_DISPATCH_TOKEN`, `APP_ORIGIN` |
+| Market sync | `POLYMARKET_SYNC_LIMIT`, `POLYMARKET_SYNC_IDS`, `MARKET_SYNC_CREATE` |
+| Test faucet | `STELLAR_TEST_USER_SECRET` (Testnet treasury only) |
 | Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_OFFSET_PATH` |
 | Optional passkeys | `NEXT_PUBLIC_SMART_ACCOUNTS` and smart-account verifier values |
 
@@ -273,6 +281,10 @@ npm run journal:checkpoint
 ```
 
 [`worker.yml`](.github/workflows/worker.yml) runs every five minutes and on `worker-wake` / `market-terms` dispatches. It uses the shared `DATABASE_URL`, processes one bounded pass, verifies the journal schema, then exits.
+
+### Curator dashboard
+
+`/admin` is the operational surface for the curator wallet. It shows open, reviewing, settled, and exception counts; lists markets with source and review status; and provides one-click `Sync Polymarket now` and `Run settlement` controls. Market creation stages canonical terms before wallet approval, resumes a failed relay without a second signature, and links directly to each created market.
 
 ### Telegram bot
 
@@ -314,7 +326,7 @@ python3 -B -m unittest discover -s contracts/genlayer/tests
 | Check | Current result |
 | --- | --- |
 | TypeScript typecheck | clean |
-| Unit / integration | 108 passing |
+| Unit / integration | 115 passing |
 | Chromium E2E | 20 passing |
 | Interactive UI agent | 8 scenarios, 37 steps, 0 findings |
 | Backend/API agent | 65 probes, 0 failed |

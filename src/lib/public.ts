@@ -1,4 +1,5 @@
 import type { MarketTerms } from "./terms.ts";
+import type { MarketMetadata } from "./market-metadata.ts";
 
 export type PublicMarket = {
   id: string;
@@ -17,6 +18,7 @@ export type PublicMarket = {
   evidence?: string;
   outcome?: "YES" | "NO" | "VOID";
   error?: string;
+  metadata?: MarketMetadata;
 };
 
 export type PublicWithdrawal = {
@@ -30,6 +32,20 @@ export type PublicWithdrawal = {
 };
 
 export const sourceLabel = { official: "Official source", polymarket: "Polymarket", kalshi: "Kalshi" } as const;
+
+export function compactUsd(value?: string) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return undefined;
+  return new Intl.NumberFormat("en", {
+    style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1,
+  }).format(number);
+}
+
+export function priceCents(value?: string) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return undefined;
+  return Math.round(number * 100);
+}
 
 export function displayTime(seconds: number) {
   return new Intl.DateTimeFormat("en", {

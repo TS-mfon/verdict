@@ -26,6 +26,7 @@ export type AppConfig = {
   relay: string;
   rpcUrl: string;
   genlayerExplorer: string;
+  testFunds?: boolean;
   smartAccount?: {
     enabled: boolean;
     rpcUrl: string;

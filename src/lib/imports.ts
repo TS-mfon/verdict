@@ -1,10 +1,18 @@
 import { importUrl, objectRecord, parseTerms, type MarketTerms, type SourceKind } from "./terms.ts";
+import type { MarketMetadata } from "./market-metadata.ts";
 import { gammaFeed } from "./gamma.ts";
 import { kalshiFeed } from "./kalshi.ts";
 
 type ExternalSource = Exclude<SourceKind, "official">;
 export type PolymarketVersion = "v1" | "v2";
 export type PolymarketListing = { id: string; question: string; closesAt: number };
+export type PolymarketSnapshot = {
+  id: string;
+  question: string;
+  closesAt: number;
+  terms: MarketTerms;
+  metadata: Omit<MarketMetadata, "marketId" | "syncedAt">;
+};
 const REVIEW_WINDOW = 3 * 24 * 60 * 60;
 
 function time(value: unknown) {
@@ -48,6 +56,93 @@ export function importPolymarket(input: unknown, id: string, now = Math.floor(Da
     resolves_at: close,
     resolve_by: close + REVIEW_WINDOW,
   });
+}
+
+function text(value: unknown) {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function decimal(value: unknown) {
+  if (typeof value === "string" && value.trim() && !Number.isNaN(Number(value))) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
+function outcomePrices(data: Record<string, unknown>) {
+  const labels = choices(data.outcomes).map(label => typeof label === "string" ? label.toLowerCase() : "");
+  const prices = choices(data.outcomePrices);
+  const quote = (label: "yes" | "no") => {
+    const index = labels.indexOf(label);
+    return index === -1 ? undefined : decimal(prices[index]);
+  };
+  return { yesPrice: quote("yes"), noPrice: quote("no") };
+}
+
+export function polymarketSnapshot(input: unknown, id: string, now = Math.floor(Date.now() / 1_000)): PolymarketSnapshot {
+  const data = objectRecord(input);
+  const closesAt = openPolymarket(data, now);
+  const terms = importPolymarket(data, id, now);
+  if (closesAt === undefined) throw new Error("Choose an open Polymarket listing with YES and NO outcomes.");
+  const events = Array.isArray(data.events) ? data.events : [];
+  const event = events[0] && typeof events[0] === "object" ? events[0] as Record<string, unknown> : undefined;
+  const { yesPrice, noPrice } = outcomePrices(data);
+  return {
+    id,
+    question: String(data.question),
+    closesAt,
+    terms,
+    metadata: {
+      source: "polymarket",
+      sourceId: id,
+      question: String(data.question),
+      slug: text(data.slug),
+      eventTitle: text(event?.title),
+      image: text(data.image) ?? text(data.icon),
+      endDate: text(data.endDate),
+      active: data.active === true,
+      closed: data.closed === true,
+      acceptingOrders: typeof data.acceptingOrders === "boolean" ? data.acceptingOrders : undefined,
+      volume: decimal(data.volume),
+      volume24hr: decimal(data.volume24hr),
+      liquidity: decimal(data.liquidity),
+      lastTradePrice: decimal(data.lastTradePrice),
+      bestBid: decimal(data.bestBid),
+      bestAsk: decimal(data.bestAsk),
+      oneDayPriceChange: decimal(data.oneDayPriceChange),
+      yesPrice,
+      noPrice,
+    },
+  };
+}
+
+/** One Gamma request returns both immutable terms and mutable live metadata. */
+export async function listPolymarketMarkets(
+  limit = 8, feed = gammaFeed, now = Math.floor(Date.now() / 1_000),
+): Promise<PolymarketSnapshot[]> {
+  const url = new URL("https://gamma-api.polymarket.com/markets");
+  url.search = new URLSearchParams({
+    active: "true", closed: "false", limit: String(Math.min(Math.max(limit * 4, 12), 80)),
+    order: "volume24hr", ascending: "false",
+  }).toString();
+  const payload = await feed.read(url.toString());
+  if (!Array.isArray(payload)) throw new Error("Polymarket returned an invalid market list.");
+  const snapshots = new Map<string, PolymarketSnapshot>();
+  for (const candidate of payload) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const data = candidate as Record<string, unknown>;
+    const id = polymarketId(data.id);
+    if (id === undefined || openPolymarket(data, now) === undefined) continue;
+    try { snapshots.set(id, polymarketSnapshot(data, id, now)); }
+    catch { continue; }
+    if (snapshots.size >= limit) break;
+  }
+  return [...snapshots.values()];
+}
+
+export async function readPolymarketMarket(
+  id: string, feed = gammaFeed, now = Math.floor(Date.now() / 1_000),
+): Promise<PolymarketSnapshot> {
+  return polymarketSnapshot(await feed.read(importUrl("polymarket", id)), id, now);
 }
 
 export async function listPolymarketImports(

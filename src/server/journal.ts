@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { MarketMetadata } from "../lib/market-metadata.ts";
 
 export type Outcome = "YES" | "NO" | "VOID";
 export type Cursor = { ledger: number; cursor?: string };
@@ -128,16 +129,25 @@ export class Journal {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
       `);
-      if (this.db.prepare("PRAGMA user_version").get()?.user_version === 0) {
+      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0) < 2) {
         this.writeTransaction(() => this.db.exec(`
           CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS terms (hash TEXT PRIMARY KEY, canonical TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS markets (id TEXT PRIMARY KEY, data TEXT NOT NULL, progress TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS withdrawals (id TEXT PRIMARY KEY, data TEXT NOT NULL, progress TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS worker_lease (id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL, expires INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS market_metadata (
+            market_id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            data TEXT NOT NULL,
+            synced_at INTEGER NOT NULL,
+            UNIQUE (source, source_id)
+          );
           UPDATE withdrawals SET id = json_extract(data, '$.owner') || ':' || id WHERE instr(id, ':') = 0;
           CREATE INDEX IF NOT EXISTS withdrawals_owner ON withdrawals (json_extract(data, '$.owner'));
-          PRAGMA user_version = 1;
+          CREATE INDEX IF NOT EXISTS market_metadata_source ON market_metadata (source, source_id);
+          PRAGMA user_version = 2;
         `));
       }
     } catch (error) {
@@ -203,6 +213,20 @@ export class Journal {
 
   listMarkets(): PublicMarket[] {
     return this.markets().map(({ attempt: _attempt, resolution: _resolution, settlement: _settlement, voided: _voided, retryAt: _retryAt, ...market }) => market);
+  }
+
+  upsertMarketMetadata(metadata: MarketMetadata): void {
+    this.db.prepare(`
+      INSERT INTO market_metadata (market_id, source, source_id, data, synced_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(market_id) DO UPDATE SET source = excluded.source, source_id = excluded.source_id,
+        data = excluded.data, synced_at = excluded.synced_at
+    `).run(metadata.marketId, metadata.source, metadata.sourceId, JSON.stringify(metadata), metadata.syncedAt);
+  }
+
+  listMarketMetadata(): MarketMetadata[] {
+    const rows = this.db.prepare("SELECT data FROM market_metadata ORDER BY synced_at DESC").all() as { data: string }[];
+    return rows.map(row => JSON.parse(row.data) as MarketMetadata);
   }
 
   listWithdrawals(): PublicWithdrawal[] {

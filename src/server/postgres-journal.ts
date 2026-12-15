@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
+import type { MarketMetadata } from "../lib/market-metadata.ts";
 import {
   JournalDeploymentMismatch,
   hash32,
@@ -51,7 +52,16 @@ const SCHEMA = `
     token TEXT NOT NULL,
     expires BIGINT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS market_metadata (
+    market_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    data JSONB NOT NULL,
+    synced_at BIGINT NOT NULL,
+    UNIQUE (source, source_id)
+  );
   CREATE INDEX IF NOT EXISTS withdrawals_owner ON withdrawals ((data->>'owner'));
+  CREATE INDEX IF NOT EXISTS market_metadata_source ON market_metadata (source, source_id);
 `;
 
 function publicWithdrawal(withdrawal: Withdrawal): PublicWithdrawal {
@@ -180,6 +190,21 @@ export class PostgresJournal implements JournalStore {
     return result.rows[0]?.canonical;
   }
 
+  async getTermsMany(termsHashes: string[]) {
+    const unique = [...new Set(termsHashes)];
+    const hashes = [...new Set(unique.map(hash32))];
+    if (!hashes.length) return new Map<string, string>();
+    const result = await this.query<{ hash: string; canonical: string }>(
+      "SELECT hash, canonical FROM terms WHERE hash = ANY($1::text[])", [hashes]);
+    const stored = new Map(result.rows.map(row => [row.hash, row.canonical]));
+    const terms = new Map<string, string>();
+    for (const hash of unique) {
+      const canonical = stored.get(hash32(hash));
+      if (canonical) terms.set(hash, canonical);
+    }
+    return terms;
+  }
+
   async getCursor() {
     await this.initialize();
     const value = await this.readMetadata("stellar_cursor");
@@ -210,6 +235,20 @@ export class PostgresJournal implements JournalStore {
   async listMarkets() {
     return (await this.markets()).map(({ attempt: _attempt, resolution: _resolution, settlement: _settlement,
       voided: _voided, retryAt: _retryAt, ...market }) => market);
+  }
+
+  async upsertMarketMetadata(metadata: MarketMetadata) {
+    await this.query(`
+      INSERT INTO market_metadata (market_id, source, source_id, data, synced_at)
+      VALUES ($1, $2, $3, $4::jsonb, $5)
+      ON CONFLICT (market_id) DO UPDATE SET source = EXCLUDED.source, source_id = EXCLUDED.source_id,
+        data = EXCLUDED.data, synced_at = EXCLUDED.synced_at
+    `, [metadata.marketId, metadata.source, metadata.sourceId, JSON.stringify(metadata), metadata.syncedAt]);
+  }
+
+  async listMarketMetadata() {
+    const rows = await this.query<Row>("SELECT data FROM market_metadata ORDER BY synced_at DESC");
+    return rows.rows.map(row => object<MarketMetadata>(row.data));
   }
 
   async listWithdrawals() {

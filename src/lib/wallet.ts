@@ -1,6 +1,8 @@
-import { Address, Contract, Networks, StrKey, Transaction, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
+import { Address, Asset, Contract, Horizon, Networks, Operation, StrKey, Transaction, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
 import type { AppConfig } from "./config.ts";
+import { USDC_ISSUER } from "./config.ts";
 import { smartWalletOperation } from "./passkey.ts";
+import { retryTransient } from "./retry.ts";
 import { assertTestnet, newStellarRpc, prepareOperation, requireStellarReceiptHash, signedWindowEnded, submitStellar, toHex } from "./stellar.ts";
 
 export type SignedWalletOperation = { txHash: string; envelope: string; expiresAt: number };
@@ -8,6 +10,7 @@ export type WalletStage = "preparing" | "approve" | "confirming";
 export type WalletRecorder = (submission: SignedWalletOperation) => void | Promise<void>;
 
 type WalletSdk = typeof import("@stellar/varial-sdk");
+const TESTNET_HORIZON = "https://horizon-testnet.stellar.org";
 
 export class WalletAccountChangedError extends Error {
   constructor(readonly address: string, message = "Your wallet account changed. Review your request again.") {
@@ -57,6 +60,41 @@ export async function connectPayoutWallet() {
     throw new Error("Choose a valid payout wallet.");
   }
   return address;
+}
+
+/**
+ * A Testnet wallet created by Friendbot still needs a USDC trustline before it
+ * can hold the faucet payment or deposit into the vault. The user approves this
+ * classic Stellar transaction once; the server faucet then sends test USDC.
+ */
+export async function ensureUsdcTrustline(_config: AppConfig, owner: string) {
+  if (!StrKey.isValidEd25519PublicKey(owner)) return false;
+  const sdk = await import("@stellar/varial-sdk");
+  await requireWalletAccount(sdk, owner);
+  const server = new Horizon.Server(TESTNET_HORIZON);
+  server.httpClient.defaults.timeout = 20_000;
+  let account;
+  try { account = await retryTransient(() => server.loadAccount(owner)); }
+  catch { throw new Error("Your Testnet wallet is not active yet. Add test funds to create it first."); }
+  const hasTrustline = account.balances.some(balance =>
+    "asset_code" in balance && balance.asset_code === "USDC" && balance.asset_issuer === USDC_ISSUER);
+  if (hasTrustline) return true;
+  const fee = await retryTransient(() => server.fetchBaseFee());
+  const changeTrust = new TransactionBuilder(account, { fee: String(fee), networkPassphrase: Networks.TESTNET })
+    .addOperation(Operation.changeTrust({ asset: new Asset("USDC", USDC_ISSUER) }))
+    .setTimeout(180)
+    .build();
+  const signed = await sdk.signTransaction(changeTrust.toXDR(), { address: owner, networkPassphrase: Networks.TESTNET });
+  if (signed.error || !signed.signedTxXdr || signed.signerAddress !== owner) {
+    throw new Error(signed.error?.message ?? "Approve the USDC trustline using the connected account.");
+  }
+  const envelope = TransactionBuilder.fromXDR(signed.signedTxXdr, Networks.TESTNET);
+  if (!(envelope instanceof Transaction) || !envelope.signatures.length || toHex(envelope.hash()) !== toHex(changeTrust.hash())) {
+    throw new Error("The wallet returned a different trustline transaction.");
+  }
+  const receipt = await retryTransient(() => server.submitTransaction(envelope));
+  if (receipt.hash !== toHex(envelope.hash())) throw new Error("Stellar did not confirm the USDC trustline.");
+  return true;
 }
 
 const invalidApproval = "The app could not verify your previous approval. Check your activity before retrying.";

@@ -12,6 +12,7 @@ import { type PublicMarket, type PublicWithdrawal } from "../lib/public.ts";
 import { bytes32, i128, muxedDepositAddress, readContract, readPosition, remoteEvmRecipient, stellarAddress, toHex, verifyMuxedDeposit, type MarketPosition } from "../lib/stellar.ts";
 import { parseTradeInput } from "../lib/trading.ts";
 import { connectPayoutWallet } from "../lib/wallet.ts";
+import { ensureTestWallet } from "../lib/test-funds.ts";
 import { shortAddress, useResource, useSession } from "./shell.tsx";
 
 type CashoutQuote = ReturnType<typeof quoteCrossChainWithdrawal>;
@@ -25,6 +26,7 @@ function usePaymentAddress() {
     const owner = stellarAddress(address);
     const existing = await readContract(config, "account_id", owner) as bigint | null;
     if (existing) return muxedDepositAddress(config.vault, BigInt(existing));
+    if (config.testFunds) await ensureTestWallet(config, address);
     const receipt = await transact("register", "Account setup", owner);
     const value = receipt.returnValue ? scValToNative(receipt.returnValue) : await readContract(config, "account_id", owner);
     if (typeof value !== "bigint" || value <= 0n) throw new Error("Your account is being set up. Try again shortly.");
@@ -33,10 +35,11 @@ function usePaymentAddress() {
 }
 
 function DepositForm({ recipient }: { recipient?: string }) {
-  const { config, owner, connect, transact, busy, reportError } = useSession();
+  const { config, owner, connect, transact, busy, reportError, publishNotice } = useSession();
   const ensureAddress = usePaymentAddress();
   const [amount, setAmount] = useState("");
   const [working, setWorking] = useState(false);
+  const [funding, setFunding] = useState(false);
   const request = useRef(false);
   const units = parseTradeInput(amount);
 
@@ -47,13 +50,31 @@ function DepositForm({ recipient }: { recipient?: string }) {
     request.current = true;
     setWorking(true);
     try {
+      if (!recipient && config.testFunds) await ensureTestWallet(config, owner);
       const address = recipient ?? await ensureAddress(owner);
       const target = verifyMuxedDeposit(address, config.vault);
       await transact("deposit", recipient ? "Payment" : "Deposit", stellarAddress(owner), target, i128(units));
       setAmount("");
     } catch (error) {
-      reportError(error, recipient ? "We could not send this payment." : "We could not add funds.");
+      const message = error instanceof Error ? error.message : "";
+      reportError(error, /Account not found/i.test(message)
+        ? "This wallet is not active on Testnet yet. Use Get test USDC to create it, then try again."
+        : recipient ? "We could not send this payment." : "We could not add funds.");
     } finally { request.current = false; setWorking(false); }
+  }
+
+  async function addTestUsdc() {
+    if (!owner) { await connect(); return; }
+    if (funding) return;
+    setFunding(true);
+    try {
+      const result = await ensureTestWallet(config, owner);
+      publishNotice({ message: result.funded
+        ? `${result.amount} test USDC added to your wallet. You can deposit now.`
+        : result.alreadyFunded ? "Your wallet already has test USDC." : "Your test wallet is ready." });
+    } catch (error) {
+      reportError(error, "We could not prepare your test wallet.");
+    } finally { setFunding(false); }
   }
 
   return <div className="form-grid">
@@ -61,10 +82,12 @@ function DepositForm({ recipient }: { recipient?: string }) {
       onChange={event => setAmount(event.target.value)} /></label>
     <div className="presets" aria-label="Common amounts">{[5, 10, 25].map(value => <button className="button" key={value}
       disabled={working || !!busy} onClick={() => setAmount(String(value))}>{value} USDC</button>)}</div>
-    <button className="button primary full" disabled={!!busy || working || (!!owner && units === 0n)}
+    {!recipient && config.testFunds && <button type="button" className="button test-usdc-button" disabled={!!busy || funding}
+      onClick={() => void addTestUsdc()}>{funding ? "Preparing test wallet…" : "Get 50 test USDC"}</button>}
+    <button className="button primary full" disabled={!!busy || working || funding || (!!owner && units === 0n)}
       onClick={() => void fund()}>{owner ? recipient ? "Send payment" : "Add funds" : "Connect account"}</button>
     {!recipient && <details><summary>Need test USDC?</summary>
-      <p>Circle provides free test USDC. Choose Stellar Testnet in the faucet and return here once the funds arrive.</p>
+      <p>Use the button above for a one-click Testnet wallet, USDC trustline, and 50 test USDC. You can also use Circle’s faucet.</p>
       <a className="text-link" href="https://faucet.circle.com/" target="_blank" rel="noreferrer">Open test funds faucet <ArrowUpRight size={14} /></a>
     </details>}
   </div>;

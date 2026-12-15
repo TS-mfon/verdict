@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { xdr } from "@stellar/stellar-sdk";
 import { canClaim, formatUsdc } from "../lib/amounts.ts";
 import { stellarExplorer } from "../lib/config.ts";
-import { displayTime, sourceLabel, type PublicMarket } from "../lib/public.ts";
+import { compactUsd, displayTime, priceCents, sourceLabel, type PublicMarket } from "../lib/public.ts";
 import { emptyPosition, i128, readMarket, readPosition, stellarAddress, u64, variant, type ChainMarket, type MarketPosition, type Side } from "../lib/stellar.ts";
 import { marketFigures, parseTradeInput, quoteTrade, type TradeAction } from "../lib/trading.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
@@ -77,15 +77,18 @@ function ObservationChart({ value }: { value: number | undefined }) {
 function MarketFigures({ market, chain }: { market: PublicMarket; chain: ChainMarket | null }) {
   const figures = marketFigures(chain);
   const trade = market.kind === "Amm";
+  const sourceYes = priceCents(market.metadata?.yesPrice);
+  const sourceNo = priceCents(market.metadata?.noPrice);
+  const shown = figures ?? (sourceYes === undefined ? null : { yes: sourceYes, no: sourceNo ?? 100 - sourceYes });
   return <section className="panel market-figures">
-    <h2>{trade ? "Indicative share price" : "Share of stakes"}</h2>
-    {figures ? <>
+    <h2>{figures ? (trade ? "Indicative share price" : "Share of stakes") : "Polymarket odds"}</h2>
+    {shown ? <>
       <div className="figure-values">
-        <div><span>Yes</span><strong>{figures.yes}{trade ? "¢" : "%"}</strong></div>
-        <div><span>No</span><strong>{figures.no}{trade ? "¢" : "%"}</strong></div>
+        <div><span>Yes</span><strong>{shown.yes}{trade ? "¢" : "%"}</strong></div>
+        <div><span>No</span><strong>{shown.no}{trade ? "¢" : "%"}</strong></div>
       </div>
-      <div className="split-bar" aria-hidden="true"><span style={{ width: figures.yes + "%" }} /><span style={{ width: figures.no + "%" }} /></div>
-      <ObservationChart value={figures.yes} />
+      <div className="split-bar" aria-hidden="true"><span style={{ width: shown.yes + "%" }} /><span style={{ width: shown.no + "%" }} /></div>
+      {figures ? <ObservationChart value={figures.yes} /> : <p className="subtle figures-note">Live source quote. The Stellar pool starts pricing when the first deposit arrives.</p>}
     </> : <p className="subtle">{chain ? "Prices appear once funds enter this market." : "Current figures are unavailable."}</p>}
     <div className="figure-footer">
       {chain && <span><strong>{formatUsdc(chain.collateral)}</strong> USDC in market</span>}
@@ -261,7 +264,10 @@ export function MarketDetail({ id, initialSide }: { id: string; initialSide: Sid
       <div className="page-heading detail-heading"><div>
         <h1>{market.terms.question}</h1>
         <div className="detail-meta"><span>{sourceLabel[market.terms.source_kind]}</span><span>Closes {displayTime(market.closesAt)}</span>
-          {chain && <span>{formatUsdc(chain.collateral)} USDC in market</span>}</div></div>
+          {chain && <span>{formatUsdc(chain.collateral)} USDC in market</span>}
+          {compactUsd(market.metadata?.volume24hr) && <span>{compactUsd(market.metadata?.volume24hr)} 24h volume</span>}
+          {compactUsd(market.metadata?.liquidity) && <span>{compactUsd(market.metadata?.liquidity)} liquidity</span>}
+          {priceCents(market.metadata?.yesPrice) !== undefined && <span>Polymarket Yes {priceCents(market.metadata?.yesPrice)}¢</span>}</div></div>
         {figures && <div className="detail-probability" aria-label={"Yes probability " + figures.yes + (market.kind === "Amm" ? " cents" : " percent")}>
           <span>{market.kind === "Amm" ? "YES PRICE" : "YES SHARE"}</span>
           <strong>{figures.yes}<small>{market.kind === "Amm" ? "¢" : "%"}</small></strong>

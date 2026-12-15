@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Activity, ArrowUpRight, Clock3, Layers3, Search, SlidersHorizontal, Star } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { formatUsdc } from "../lib/amounts.ts";
-import { displayTime, sourceLabel, timeUntil, type PublicMarket } from "../lib/public.ts";
+import { compactUsd, displayTime, priceCents, sourceLabel, timeUntil, type PublicMarket } from "../lib/public.ts";
 import { readMarket } from "../lib/stellar.ts";
 import { marketFigures, selectMarkets, type MarketFilter } from "../lib/trading.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
@@ -29,6 +29,11 @@ function MarketCard({ market, watched, onWatch }: { market: PublicMarket; watche
   const key = [config.vault, market.id, market.termsHash, market.kind].join(":");
   const figures = snapshot?.key === key ? snapshot.figures : null;
   const collateral = snapshot?.key === key ? snapshot.collateral : undefined;
+  const sourceYes = priceCents(market.metadata?.yesPrice);
+  const sourceNo = priceCents(market.metadata?.noPrice);
+  const shownYes = figures?.yes ?? sourceYes;
+  const shownNo = figures?.no ?? sourceNo;
+  const oddsSource = figures ? "on-chain" : sourceYes !== undefined ? "Polymarket" : "";
   const href = "/markets/" + market.id;
   useEffect(() => {
     if (!config.vault || status !== "Open") return;
@@ -63,13 +68,20 @@ function MarketCard({ market, watched, onWatch }: { market: PublicMarket; watche
       </button>
     </div>
     <h2><Link href={href}>{market.terms.question}</Link></h2>
+    {market.metadata && <div className="card-source-stats">
+      {compactUsd(market.metadata.volume24hr) && <span><strong>{compactUsd(market.metadata.volume24hr)}</strong> 24h vol</span>}
+      {compactUsd(market.metadata.liquidity) && <span><strong>{compactUsd(market.metadata.liquidity)}</strong> liquidity</span>}
+      {priceCents(market.metadata.yesPrice) !== undefined && <span className="source-quote">Polymarket Yes {priceCents(market.metadata.yesPrice)}¢</span>}
+    </div>}
     {status === "Open" && <>
-      {figures && <div className="card-probability" aria-hidden="true"><span style={{ width: figures.yes + "%" }} /></div>}
+      {shownYes !== undefined && <div className="card-probability" aria-hidden="true"><span style={{ width: shownYes + "%" }} /></div>}
       <div className="card-sides">
-        <Link className="yes" href={href + "?side=yes#order"}>Yes {figures ? figures.yes + (tradable ? "¢" : "%") : ""}</Link>
-        <Link className="no" href={href + "?side=no#order"}>No {figures ? figures.no + (tradable ? "¢" : "%") : ""}</Link>
+        <Link className="yes" href={href + "?side=yes#order"}>Yes {shownYes !== undefined ? shownYes + (tradable ? "¢" : "%") : ""}</Link>
+        <Link className="no" href={href + "?side=no#order"}>No {shownNo !== undefined ? shownNo + (tradable ? "¢" : "%") : ""}</Link>
       </div>
-      {figures && <small className="subtle">{tradable ? "Indicative share price" : "Share of stakes"}{collateral !== undefined ? " · " + formatUsdc(collateral) + " USDC" : ""}</small>}
+      {(figures || sourceYes !== undefined) && <small className="subtle">{figures
+        ? (tradable ? "Indicative share price" : "Share of stakes") + (collateral !== undefined ? " · " + formatUsdc(collateral) + " USDC" : "")
+        : "Indicative " + oddsSource + " odds before the first deposit"}</small>}
     </>}
     <div className="card-bottom">
       <span title={displayTime(market.closesAt)}><Clock3 size={14} />{status === "Open" ? "Closes in " + timeUntil(market.closesAt) : status}</span>

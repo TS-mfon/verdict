@@ -21,6 +21,7 @@
     "telegram": "node --env-file-if-exists=.env.local --import tsx scripts/telegram-bot.ts",
     "journal:checkpoint": "node --env-file-if-exists=.env.local --import tsx scripts/checkpoint-journal.ts",
     "market": "node --env-file-if-exists=.env.local --import tsx scripts/market.ts",
+    "market:sync": "node --env-file-if-exists=.env.local --import tsx scripts/sync-markets.ts",
     "deploy:stellar": "node --env-file-if-exists=.env.local --import tsx scripts/deploy-stellar.ts",
     "deploy:genlayer": "node --env-file-if-exists=.env.local --import tsx scripts/deploy-genlayer.ts"
   },

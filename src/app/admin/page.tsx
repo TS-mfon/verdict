@@ -1,16 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, Download } from "lucide-react";
+import { ArrowUpRight, Download, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { Networks, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { useEffect, useState, type FormEvent } from "react";
 import { parseUsdc } from "../../lib/amounts.ts";
 import type { PolymarketListing, PolymarketVersion } from "../../lib/imports.ts";
-import { displayTime } from "../../lib/public.ts";
+import { displayTime, type PublicMarket } from "../../lib/public.ts";
 import { assertTestnet, bytes32, i128, newStellarRpc, requireStellarReceiptHash, signedWindowEnded, submitStellar, toHex, u64, variant, type MarketKind } from "../../lib/stellar.ts";
 import { hashTerms, parseTerms, type MarketTerms, type SourceKind } from "../../lib/terms.ts";
 import type { SignedWalletOperation } from "../../lib/wallet.ts";
-import { getJson, useSession } from "../shell.tsx";
+import { getJson, useResource, useSession } from "../shell.tsx";
 
 type Draft = { question: string; url: string; eventId: string; rules: string; voidRule: string; closes: string; resolves: string; deadline: string };
 const blank: Draft = { question: "", url: "", eventId: "", rules: "", voidRule: "", closes: "", resolves: "", deadline: "" };
@@ -29,6 +29,7 @@ type PublishJob = SignedWalletOperation & { terms: MarketTerms };
 
 export default function Admin() {
   const { config, configPending, refreshConfig, owner, busy, transactRecorded, connect, publishNotice } = useSession();
+  const marketsResource = useResource<PublicMarket[]>("/api/markets", 15_000);
   const [source, setSource] = useState<SourceKind>("official");
   const [identifier, setIdentifier] = useState("");
   const [protocol, setProtocol] = useState<PolymarketVersion>("v2");
@@ -42,8 +43,15 @@ export default function Admin() {
   const [relayPending, setRelayPending] = useState<Pick<PublishJob, "txHash" | "terms">>();
   const [created, setCreated] = useState("");
   const [recovering, setRecovering] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [waking, setWaking] = useState(false);
   const official = source === "official";
   const storageKey = "stellar-market-pending:" + config.vault + ":" + owner;
+  const markets = marketsResource.data ?? [];
+  const openMarkets = markets.filter(market => !market.outcome && Date.now() < market.closesAt * 1_000).length;
+  const reviewingMarkets = markets.filter(market => !market.outcome && Date.now() >= market.closesAt * 1_000).length;
+  const settledMarkets = markets.filter(market => !!market.outcome).length;
+  const marketIssues = markets.filter(market => market.state === "UNDETERMINED" || !!market.error).length;
 
   useEffect(() => {
     try { setPending(JSON.parse(localStorage.getItem(storageKey) ?? "null") ?? undefined); }
@@ -68,6 +76,38 @@ export default function Admin() {
     } catch (error) {
       publishNotice({ error: true, message: error instanceof Error ? error.message : "Could not load Polymarket events." });
     } finally { setFetching(false); }
+  }
+
+  async function syncMarkets() {
+    if (syncing || !owner || owner !== config.curator) return;
+    setSyncing(true);
+    try {
+      const result = await getJson<{ queued: boolean; scheduled?: boolean; reason?: string }>("/api/market-sync", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ owner, limit: 12 }),
+      });
+      publishNotice({ message: result.queued
+        ? "Polymarket sync queued. New markets will appear after the worker finishes."
+        : "The hourly sync is already scheduled. Markets will refresh shortly." });
+      marketsResource.refresh();
+    } catch (error) {
+      publishNotice({ error: true, message: error instanceof Error ? error.message : "Could not start the market sync." });
+    } finally { setSyncing(false); }
+  }
+
+  async function wakeSettlement() {
+    if (waking || !owner || owner !== config.curator) return;
+    setWaking(true);
+    try {
+      const result = await getJson<{ queued: boolean; scheduled?: boolean }>("/api/wake", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "admin-settlement-run" }),
+      });
+      publishNotice({ message: result.queued
+        ? "Settlement worker woken. Finalized reviews will settle on Stellar."
+        : "The worker is already scheduled. Reviews will settle on the next pass." });
+    } catch (error) {
+      publishNotice({ error: true, message: error instanceof Error ? error.message : "Could not wake the settlement worker." });
+    } finally { setWaking(false); }
   }
 
   function chooseIdentifier(value: string) {
@@ -194,7 +234,52 @@ export default function Admin() {
   }
 
   return <>
-    <div className="page-heading"><div><h1>Curate markets</h1><p>Publish your terms or import a binary listing. GenLayer evaluates the result after close.</p></div></div>
+    <div className="page-heading admin-heading"><div><span className="eyebrow">OPERATIONS CONSOLE</span><h1>Market administration</h1>
+      <p>Monitor every market, refresh the Polymarket catalog, and publish curator-approved questions.</p></div>
+      {owner === config.curator && <div className="admin-actions">
+        <button className="button" disabled={waking} onClick={() => void wakeSettlement()}>
+          <Play size={15} />{waking ? "Waking…" : "Run settlement"}</button>
+        <button className="button admin-sync" disabled={syncing} onClick={() => void syncMarkets()}>
+          <RefreshCw size={16} className={syncing ? "spin" : ""} />{syncing ? "Queuing sync…" : "Sync Polymarket now"}</button>
+      </div>}</div>
+
+    <section className="admin-metrics" aria-label="Market administration summary">
+      <article><span>Live catalog</span><strong>{markets.length}</strong><small>published markets</small></article>
+      <article><span>Open</span><strong>{openMarkets}</strong><small>accepting trades</small></article>
+      <article><span>Reviewing</span><strong>{reviewingMarkets}</strong><small>awaiting verdict</small></article>
+      <article><span>Settled</span><strong>{settledMarkets}</strong><small>paid or refundable</small></article>
+      <article className={marketIssues ? "warn" : ""}><span>Needs attention</span><strong>{marketIssues}</strong><small>terminal or errored</small></article>
+    </section>
+
+    {reviewingMarkets > 0 && <section className="panel admin-review-queue">
+      <div className="admin-section-head"><div><h2>Review queue</h2>
+        <p>Trading has closed. GenLayer reads the published source and the relayer writes the final verdict to Stellar.</p></div>
+        <span className="admin-queue-count">{reviewingMarkets} awaiting verdict</span></div>
+      <div className="admin-review-grid">{markets.filter(market => !market.outcome && Date.now() >= market.closesAt * 1_000).slice(0, 6).map(market =>
+        <Link href={"/markets/" + market.id} key={market.id} className="admin-review-card">
+          <span className="eyebrow">{market.terms.source_kind} · #{market.id}</span>
+          <strong>{market.terms.question}</strong>
+          <small>Review opened {displayTime(market.closesAt)}</small>
+          <span>Open rulebook <ArrowUpRight size={14} /></span>
+        </Link>)}</div>
+    </section>}
+
+    <section className="panel admin-market-list">
+      <div className="admin-section-head"><div><h2>Market operations</h2><p>Source freshness, review state, and quick links to each market.</p></div>
+        <button className="text-link plain-button" onClick={marketsResource.refresh}>Refresh view</button></div>
+      {marketsResource.error && <p className="inline-error" role="alert">{marketsResource.error}</p>}
+      {!marketsResource.data && !marketsResource.error && <p className="subtle" role="status">Loading markets…</p>}
+      {!!marketsResource.data && markets.length === 0 && <p className="subtle">No markets yet. Run the curator sync or publish a market below.</p>}
+      {!!markets.length && <div className="admin-market-rows">{markets.slice(0, 18).map(market => <Link href={"/markets/" + market.id} key={market.id} className="admin-market-row">
+        <span className={"admin-state " + (market.outcome ? "settled" : Date.now() >= market.closesAt * 1_000 ? "review" : "open")} />
+        <div><strong>{market.terms.question}</strong><small>#{market.id} · {market.terms.source_kind} · closes {displayTime(market.closesAt)}</small></div>
+        <span className="admin-row-meta">{market.metadata?.sourceId ? "source " + market.metadata.sourceId : market.kind}</span>
+        <span className="admin-row-state">{market.outcome ?? (Date.now() >= market.closesAt * 1_000 ? "Review" : "Open")}</span>
+        <ArrowUpRight size={16} />
+      </Link>)}</div>}
+    </section>
+
+    <div className="admin-section-title"><ShieldCheck size={18} /><div><h2>Curator controls</h2><p>Only the configured Stellar curator can publish on-chain markets.</p></div></div>
     {configPending && <section className="empty-state" aria-live="polite"><h2>Checking curator access</h2>
       <p>Reading the Stellar deployment configuration.</p></section>}
     {!configPending && !config.curator && <section className="empty-state"><h2>Curator configuration unavailable</h2>

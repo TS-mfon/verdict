@@ -11,6 +11,7 @@ export function publicConfig(): AppConfig {
     curator: StrKey.isValidEd25519PublicKey(curator) ? curator : "",
     relay: StrKey.isValidEd25519PublicKey(relay) ? relay : "",
     rpcUrl: process.env.NEXT_PUBLIC_STELLAR_RPC_URL || TESTNET_RPC,
+    testFunds: Boolean(process.env.STELLAR_TEST_USER_SECRET?.trim()),
     genlayerExplorer: process.env.GENLAYER_NETWORK === "studionet" || process.env.GENLAYER_NETWORK === "studio-dev"
       ? "" : "https://explorer-bradbury.genlayer.com/tx/0x",
     smartAccount: {

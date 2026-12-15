@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Orbit, Plus, Wallet, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { formatUsdc } from "../lib/amounts.ts";
@@ -83,6 +83,13 @@ const WalletContext = createContext<Session | null>(null);
 const walletPreference = "stellar-markets-connected";
 const stages = { preparing: "Preparing your request…", approve: "Approve in your wallet", confirming: "Waiting for confirmation…" };
 
+function shouldRouteToMarkets(path: string) {
+  if (path === "/") return true;
+  if (path !== "/portfolio") return false;
+  const query = typeof window === "undefined" ? "" : window.location.search;
+  return !/[?&]view=(?:add|withdraw)(?:&|$)/.test(query);
+}
+
 export function useSession() {
   const session = useContext(WalletContext);
   if (!session) throw new Error("Wallet provider is missing.");
@@ -95,6 +102,7 @@ export function shortAddress(address: string) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
+  const router = useRouter();
   const immersive = path === "/";
   const configResource = useResource<AppConfig>("/api/config");
   const config = configResource.data ?? defaults;
@@ -192,6 +200,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       const address = await connectWallet();
       setConnected(address, "extension");
       setNotice({ message: "Account connected." });
+      if (shouldRouteToMarkets(path)) {
+        router.push("/markets");
+      }
       return address;
     } catch (error) {
       setNotice({ message: error instanceof Error ? error.message : "Wallet connection failed.", error: true });
@@ -199,7 +210,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       setBusy("");
       operationInProgress.current = false;
     }
-  }, [setConnected]);
+  }, [path, router, setConnected]);
 
   const connectPasskey = useCallback(async (create = false) => {
     if (activeWallet.current) return activeWallet.current;
@@ -212,6 +223,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         : await connectPasskeyWallet(config);
       setConnected(session.owner, "passkey");
       setNotice({ message: create ? "Passkey account created." : "Passkey account connected." });
+      if (shouldRouteToMarkets(path)) {
+        router.push("/markets");
+      }
       return session.owner;
     } catch (error) {
       setNotice({ message: error instanceof Error ? error.message : "Passkey connection failed.", error: true });
@@ -219,7 +233,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       setBusy("");
       operationInProgress.current = false;
     }
-  }, [config, setConnected]);
+  }, [config, path, router, setConnected]);
 
   const disconnect = () => {
     if (operationInProgress.current) return;
@@ -270,7 +284,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <nav aria-label="Main navigation">
           <Link href="/markets" aria-current={path === "/markets" || path.startsWith("/markets/") ? "page" : undefined}>Markets</Link>
           <Link href="/portfolio" aria-current={path === "/portfolio" ? "page" : undefined}>Portfolio</Link>
-          {owner && owner === config.curator && <Link href="/admin" aria-current={path === "/admin" ? "page" : undefined}>Curator</Link>}
+          <Link href="/admin" aria-current={path === "/admin" ? "page" : undefined}>Admin</Link>
         </nav>
         <div className="header-actions">
           <span className="network"><span />Test funds</span>

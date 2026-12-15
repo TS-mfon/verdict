@@ -1,0 +1,44 @@
+name: Polymarket catalog sync
+
+on:
+  schedule:
+    # Hourly, offset from the settlement worker so the two jobs never share a run minute.
+    - cron: "17 * * * *"
+  repository_dispatch:
+    types: [market-sync]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verdict-market-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      NEXT_PUBLIC_STELLAR_VAULT: ${{ secrets.NEXT_PUBLIC_STELLAR_VAULT }}
+      NEXT_PUBLIC_CURATOR_ADDRESS: ${{ vars.NEXT_PUBLIC_CURATOR_ADDRESS }}
+      NEXT_PUBLIC_RELAYER_ADDRESS: ${{ vars.NEXT_PUBLIC_RELAYER_ADDRESS }}
+      NEXT_PUBLIC_STELLAR_RPC_URL: ${{ vars.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org' }}
+      STELLAR_RPC_URL: ${{ vars.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org' }}
+      STELLAR_CURATOR_SECRET: ${{ secrets.STELLAR_CURATOR_SECRET }}
+      POLYMARKET_SYNC_LIMIT: ${{ vars.POLYMARKET_SYNC_LIMIT || '8' }}
+      POLYMARKET_SYNC_IDS: ${{ vars.POLYMARKET_SYNC_IDS }}
+      MARKET_SYNC_CREATE: ${{ vars.MARKET_SYNC_CREATE || 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.13.0
+          cache: npm
+      - run: npm ci
+      - name: Refresh live Polymarket markets and metadata
+        run: npm run market:sync
+      - name: Verify shared Postgres journal
+        if: always()
+        run: npm run journal:checkpoint

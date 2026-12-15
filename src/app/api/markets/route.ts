@@ -3,7 +3,8 @@ import { parseTerms, canonicalTerms, hashTerms, objectRecord } from "../../../li
 import { publicConfig } from "../../../lib/server-config.ts";
 import { assertTestnet, newStellarRpc } from "../../../lib/stellar.ts";
 import { verifiedMarket, verifySignedCreation } from "../../../lib/publication.ts";
-import { openJournal, type JournalStore } from "../../../server/journal-store.ts";
+import type { JournalStore } from "../../../server/journal-store.ts";
+import { bindSharedVault, sharedJournal } from "../../../server/shared-journal.ts";
 import { confirmationLimiter } from "../../../server/confirmation-limiter.ts";
 import { dispatchWorkerTerms } from "../../../server/wake.ts";
 import type { AppConfig } from "../../../lib/config.ts";
@@ -20,13 +21,9 @@ function clientKey(request: Request) {
 }
 
 async function withJournal<T>(vault: string, operation: (journal: JournalStore) => Promise<T>): Promise<T> {
-  const journal = openJournal();
-  try {
-    await journal.bindVault(vault);
-    return await operation(journal);
-  } finally {
-    await journal.close();
-  }
+  const journal = sharedJournal();
+  await bindSharedVault(journal, vault);
+  return operation(journal);
 }
 
 function journalUnavailable() {
@@ -39,16 +36,18 @@ export async function GET() {
   if (!vault) return Response.json({ error: "The Stellar vault is not configured." }, { status: 503 });
   try {
     return Response.json(await withJournal(vault, async journal => {
-      const rows = await journal.listMarkets();
-      return Promise.all(rows.map(async row => {
-        const terms = await journal.getTerms(row.termsHash);
-        if (!terms) return undefined;
-        try { return { ...row, terms: parseTerms(JSON.parse(terms)) }; }
+      const [rows, metadata] = await Promise.all([journal.listMarkets(), journal.listMarketMetadata()]);
+      const terms = await journal.getTermsMany(rows.map(row => row.termsHash));
+      const live = new Map(metadata.map(entry => [entry.marketId, entry]));
+      return rows.map(row => {
+        const canonical = terms.get(row.termsHash);
+        if (!canonical) return undefined;
+        try { return { ...row, terms: parseTerms(JSON.parse(canonical)), metadata: live.get(row.id) }; }
         catch {
           console.warn("Market %s has invalid stored terms.", row.id);
           return undefined;
         }
-      })).then(values => values.filter(value => value !== undefined));
+      }).filter(value => value !== undefined);
     }));
   } catch { return journalUnavailable(); }
 }

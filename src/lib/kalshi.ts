@@ -68,14 +68,20 @@ export class KalshiFeed {
     this.nextRequestAt = start + REQUEST_GAP_MS;
     if (start > now) await this.wait(start - now);
     this.checkCooldown();
-    let response: Response;
-    try {
-      response = await this.fetcher(url, {
-        headers: { Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000),
-      });
-    } catch {
-      throw new SourceUnavailable();
+    let response: Response | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        response = await this.fetcher(url, {
+          headers: { Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000),
+        });
+        break;
+      } catch {
+        if (attempt === 2) throw new SourceUnavailable();
+        await this.wait(500 * (attempt + 1));
+        this.checkCooldown();
+      }
     }
+    if (!response) throw new SourceUnavailable();
     const retryAfter = response.headers.get("Retry-After");
     if (response.status === 429 || (response.status === 503 && retryAfter !== null)) {
       const observedAt = this.now();

@@ -1,6 +1,6 @@
 # Verdict UI agent report
 
-Generated: 2026-12-14T17:41:23.917Z
+Generated: 2026-12-15T06:40:59.307Z
 Target: http://127.0.0.1:3121
 
 ## Summary
@@ -14,11 +14,11 @@ Target: http://127.0.0.1:3121
 Viewport: 1440x960
 
 - PASS — Open landing and see the dive: Canvas dive and chapter headline rendered.
-- PASS — Scroll hint reaches the product story: Page moved to y=839.
+- PASS — Scroll hint reaches the product story: Page moved to y=946.
 - PASS — Pause, wheel-steer, and resume without scrolling the document: Pause state recovered and wheel did not scroll.
 - PASS — Wheel capture leaves a persistent navigation escape hatch: After the first wheel gesture the scroll hint fades while wheel steering remains captured. The navigation Markets link must stay visible as the way out.
 - PASS — Every chapter button changes the headline: All six chapter jumps updated the chapter state.
-- PASS — Arrow-key steering works: 02 / Address → 01 / Deposit
+- PASS — Arrow-key steering works: 02 / Address: dive position 3.42 → 2.94
 
 Screenshots:
 - `test-results/ui-agent/landing-desktop-landing.png`
@@ -29,9 +29,9 @@ Viewport: 1440x1050
 
 - PASS — Open the glass market index: Hero metrics and heading rendered.
 - PASS — Shatter the index into the settlement explainer: Five-step settlement view visible.
-- PASS — Escape closes the settlement explainer: Escape is the expected dismissal key for a full-surface view and should return focus to How settlement works.
+- PASS — Escape closes the settlement explainer: Escape hid the explainer and returned focus to How settlement works.
 - PASS — Back returns focus to the index control: Focus returned to How settlement works.
-- PASS — Reopen the explainer and use the board link: Board reached at y=3.
+- PASS — Reopen the explainer and use the board link: Board reached at y=0.
 - PASS — Keyboard search shortcut and clear: Search focused, empty state shown, Escape cleared.
 - PASS — Watch, filter, reload, and keep the watchlist: Watchlist survived reload.
 - PASS — Open a market and copy its share link: Share link copied.
