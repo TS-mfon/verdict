@@ -106,10 +106,8 @@ export class PostgresJournal implements JournalStore {
       try {
         await client.query("BEGIN");
         await client.query("SELECT pg_advisory_xact_lock(723108671)");
-        if (this.schema) {
-          await client.query(`CREATE SCHEMA IF NOT EXISTS ${this.schema}`);
-          await client.query(`SET LOCAL search_path TO ${this.schema}`);
-        }
+        if (this.schema) await client.query(`CREATE SCHEMA IF NOT EXISTS ${this.schema}`);
+        await this.setSearchPath(client, true);
         await client.query(SCHEMA);
         await client.query("COMMIT");
       } catch (error) {
@@ -130,7 +128,7 @@ export class PostgresJournal implements JournalStore {
     const client = await this.connect();
     try {
       await client.query("BEGIN");
-      if (this.schema) await client.query(`SET LOCAL search_path TO ${this.schema}`);
+      await this.setSearchPath(client, true);
       const result = await work(client);
       await client.query("COMMIT");
       return result;
@@ -309,11 +307,16 @@ export class PostgresJournal implements JournalStore {
     await this.initialize();
     const client = await this.connect();
     try {
-      if (this.schema) await client.query(`SET search_path TO ${this.schema}`);
+      await this.setSearchPath(client, false);
       return await client.query<T>(text, values);
     } finally {
       client.release();
     }
+  }
+
+  private async setSearchPath(client: Client, local: boolean) {
+    const scope = local ? "LOCAL " : "";
+    await client.query(`SET ${scope}search_path TO ${this.schema ?? "public"}`);
   }
 
   private async connect() {
