@@ -26,8 +26,16 @@ async function withJournal<T>(vault: string, operation: (journal: JournalStore) 
   return operation(journal);
 }
 
-function journalUnavailable() {
-  console.error("The market service could not open or update its Stellar journal.");
+function journalUnavailable(error?: unknown) {
+  const source = error instanceof Error ? error : undefined;
+  const code = source && "code" in source ? String((source as Error & { code?: unknown }).code ?? "") : "";
+  const detail = (source?.message ?? "")
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, "[database]")
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/\s+/g, " ")
+    .slice(0, 240);
+  console.error("The market service could not open or update its Stellar journal.",
+    JSON.stringify({ name: source?.name, code, detail }));
   return Response.json({ error: "Markets are temporarily unavailable. Try again shortly." }, { status: 503 });
 }
 
@@ -49,7 +57,7 @@ export async function GET() {
         }
       }).filter(value => value !== undefined);
     }));
-  } catch { return journalUnavailable(); }
+  } catch (error) { return journalUnavailable(error); }
 }
 
 async function readPublication(request: Request) {
@@ -100,7 +108,7 @@ async function confirmPublication(config: AppConfig, publication: Publication, k
       const existing = await withJournal(vault, async journal =>
         (await journal.markets()).find(market => market.sourceTxHash === txHash && market.termsHash === hash));
       if (existing) return Response.json({ id: existing.id, relayed: await relayTerms(hash, canonicalTerms(terms)) });
-    } catch { return journalUnavailable(); }
+    } catch (error) { return journalUnavailable(error); }
     let receipt;
     try {
       const client = newStellarRpc(process.env.STELLAR_RPC_URL || rpcUrl);
