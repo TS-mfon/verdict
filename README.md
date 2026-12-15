@@ -142,6 +142,8 @@ The Next.js app is hosted on Vercel. There is no always-on settlement server:
 
 The wake call is an accelerator, never part of transaction success. A failed dispatch releases its rate-limit slot and returns a generic recoverable response.
 
+[`keepalive.yml`](.github/workflows/keepalive.yml) also requests the public catalog every five minutes. This keeps the serverless function and Neon compute from going cold between user sessions; it never performs a write.
+
 ### Terms relay
 
 The API and worker share terms through Postgres. When a curator stages or confirms a market, the canonical terms and hash are stored before broadcast. A `market-terms` dispatch also wakes the worker immediately; the scheduled pass repairs a missed relay on the next run.

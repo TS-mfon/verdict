@@ -1,0 +1,29 @@
+name: Production keepalive
+
+on:
+  schedule:
+    # Keep the serverless catalog and Neon compute warm between user sessions.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verdict-production-keepalive
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Warm the public catalog
+        env:
+          APP_ORIGIN: ${{ vars.APP_ORIGIN || 'https://verdict-markets.vercel.app' }}
+        run: |
+          curl --fail --silent --show-error \
+            --max-time 90 --retry 3 --retry-delay 5 --retry-all-errors \
+            -o /tmp/verdict-markets.json \
+            "$APP_ORIGIN/api/markets"
+          node -e 'const rows = require("/tmp/verdict-markets.json"); if (!Array.isArray(rows)) process.exit(1); console.log(`Catalog warm: ${rows.length} markets.`);'
