@@ -171,6 +171,7 @@ test("confirmation indexes exactly one matching real XDR creation receipt", asyn
   assert.deepEqual(await response.json(), { id: "7", relayed: false });
   assert.equal((await post(body)).status, 200);
   const catalog = await GET();
+  assert.equal(catalog.headers.get("cache-control"), "public, s-maxage=30, stale-while-revalidate=300");
   const rows = await catalog.json();
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0].terms, terms);

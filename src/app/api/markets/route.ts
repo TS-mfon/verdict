@@ -43,7 +43,7 @@ export async function GET() {
   const { vault } = publicConfig();
   if (!vault) return Response.json({ error: "The Stellar vault is not configured." }, { status: 503 });
   try {
-    return Response.json(await withJournal(vault, async journal => {
+    const markets = await withJournal(vault, async journal => {
       const [rows, metadata] = await Promise.all([journal.listMarkets(), journal.listMarketMetadata()]);
       const terms = await journal.getTermsMany(rows.map(row => row.termsHash));
       const live = new Map(metadata.map(entry => [entry.marketId, entry]));
@@ -56,7 +56,12 @@ export async function GET() {
           return undefined;
         }
       }).filter(value => value !== undefined);
-    }));
+    });
+    return Response.json(markets, {
+      headers: {
+        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=300",
+      },
+    });
   } catch (error) { return journalUnavailable(error); }
 }
 
