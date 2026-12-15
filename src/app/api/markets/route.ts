@@ -3,6 +3,7 @@ import { parseTerms, canonicalTerms, hashTerms, objectRecord } from "../../../li
 import { publicConfig } from "../../../lib/server-config.ts";
 import { assertTestnet, newStellarRpc } from "../../../lib/stellar.ts";
 import { verifiedMarket, verifySignedCreation } from "../../../lib/publication.ts";
+import { unstable_cache } from "next/cache";
 import type { JournalStore } from "../../../server/journal-store.ts";
 import { bindSharedVault, sharedJournal } from "../../../server/shared-journal.ts";
 import { confirmationLimiter } from "../../../server/confirmation-limiter.ts";
@@ -26,6 +27,28 @@ async function withJournal<T>(vault: string, operation: (journal: JournalStore) 
   return operation(journal);
 }
 
+async function loadMarketCatalog(vault: string) {
+  return withJournal(vault, async journal => {
+    const [rows, metadata] = await Promise.all([journal.listMarkets(), journal.listMarketMetadata()]);
+    const terms = await journal.getTermsMany(rows.map(row => row.termsHash));
+    const live = new Map(metadata.map(entry => [entry.marketId, entry]));
+    return rows.map(row => {
+      const canonical = terms.get(row.termsHash);
+      if (!canonical) return undefined;
+      try { return { ...row, terms: parseTerms(JSON.parse(canonical)), metadata: live.get(row.id) }; }
+      catch {
+        console.warn("Market %s has invalid stored terms.", row.id);
+        return undefined;
+      }
+    }).filter(value => value !== undefined);
+  });
+}
+
+const cachedMarketCatalog = unstable_cache(loadMarketCatalog, ["verdict-market-catalog"], {
+  revalidate: 60,
+  tags: ["market-catalog"],
+});
+
 function journalUnavailable(error?: unknown) {
   const source = error instanceof Error ? error : undefined;
   const code = source && "code" in source ? String((source as Error & { code?: unknown }).code ?? "") : "";
@@ -43,20 +66,9 @@ export async function GET() {
   const { vault } = publicConfig();
   if (!vault) return Response.json({ error: "The Stellar vault is not configured." }, { status: 503 });
   try {
-    const markets = await withJournal(vault, async journal => {
-      const [rows, metadata] = await Promise.all([journal.listMarkets(), journal.listMarketMetadata()]);
-      const terms = await journal.getTermsMany(rows.map(row => row.termsHash));
-      const live = new Map(metadata.map(entry => [entry.marketId, entry]));
-      return rows.map(row => {
-        const canonical = terms.get(row.termsHash);
-        if (!canonical) return undefined;
-        try { return { ...row, terms: parseTerms(JSON.parse(canonical)), metadata: live.get(row.id) }; }
-        catch {
-          console.warn("Market %s has invalid stored terms.", row.id);
-          return undefined;
-        }
-      }).filter(value => value !== undefined);
-    });
+    const markets = process.env.NODE_ENV === "production"
+      ? await cachedMarketCatalog(vault)
+      : await loadMarketCatalog(vault);
     return Response.json(markets, {
       headers: {
         "Cache-Control": "public, s-maxage=30, stale-while-revalidate=300",
