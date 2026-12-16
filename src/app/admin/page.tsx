@@ -29,7 +29,7 @@ type PublishJob = SignedWalletOperation & { terms: MarketTerms };
 
 export default function Admin() {
   const { config, configPending, refreshConfig, owner, busy, transactRecorded, connect, publishNotice } = useSession();
-  const marketsResource = useResource<PublicMarket[]>("/api/markets", 15_000);
+  const marketsResource = useResource<PublicMarket[]>("/api/markets", 15_000, "verdict:market-catalog");
   const [source, setSource] = useState<SourceKind>("official");
   const [identifier, setIdentifier] = useState("");
   const [protocol, setProtocol] = useState<PolymarketVersion>("v2");

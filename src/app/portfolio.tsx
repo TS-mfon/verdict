@@ -253,7 +253,7 @@ function Withdrawals() {
 
 function Positions() {
   const { config, owner, revision } = useSession();
-  const { data: catalog, error, refresh } = useResource<PublicMarket[]>("/api/markets", 15_000);
+  const { data: catalog, error, refresh } = useResource<PublicMarket[]>("/api/markets", 15_000, "verdict:market-catalog");
   const [snapshot, setSnapshot] = useState<{ key: string; positions: Map<string, MarketPosition>; incomplete: boolean }>();
   const key = config.vault + ":" + owner;
   const marketIds = catalog?.map(market => market.id).join(",");
@@ -327,12 +327,24 @@ export function Portfolio({ initialView }: { initialView: FundingView }) {
     router.push("/portfolio", { scroll: false });
   }
 
+  async function resolvePaymentAddress() {
+    try {
+      return await ensureAddress(owner);
+    } catch (error) {
+      // A wallet can be connected before its Testnet account exists. Create it
+      // through the faucet, then retry the account registration once.
+      if (!config.testFunds || !/Account not found/i.test(error instanceof Error ? error.message : "")) throw error;
+      await ensureTestWallet(config, owner);
+      return ensureAddress(owner);
+    }
+  }
+
   async function share() {
     if (shareInProgress.current) return;
     shareInProgress.current = true;
     setSharing(true);
     try {
-      const address = await ensureAddress(owner);
+      const address = await resolvePaymentAddress();
       if (!isActiveOwner(owner)) return;
       const url = location.origin + "/pay/" + address;
       setLink({ owner, vault: config.vault, url });

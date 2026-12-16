@@ -231,7 +231,7 @@ export function MarketDetail({ id, initialSide }: { id: string; initialSide: Sid
   const { config } = useSession();
   const { watching, toggle } = useWatchlist();
   const [copied, setCopied] = useState(false);
-  const { data, error } = useResource<PublicMarket[]>("/api/markets", 7_000);
+  const { data, error } = useResource<PublicMarket[]>("/api/markets", 7_000, "verdict:market-catalog");
   const market = data?.find(item => item.id === id);
   const live = useMarketState(id);
   const chain = live.chain && market && live.chain.termsHash === market.termsHash && live.chain.kind === market.kind &&

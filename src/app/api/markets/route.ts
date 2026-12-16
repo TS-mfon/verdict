@@ -7,13 +7,57 @@ import { unstable_cache } from "next/cache";
 import type { JournalStore } from "../../../server/journal-store.ts";
 import { bindSharedVault, sharedJournal } from "../../../server/shared-journal.ts";
 import { confirmationLimiter } from "../../../server/confirmation-limiter.ts";
-import { dispatchWorkerTerms } from "../../../server/wake.ts";
+import { dispatchMarketSync, dispatchWorkerTerms } from "../../../server/wake.ts";
 import type { AppConfig } from "../../../lib/config.ts";
+import type { PublicMarket } from "../../../lib/public.ts";
+import catalogSnapshot from "../../../data/catalog-snapshot.json";
+import { after } from "next/server";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const MAX_PUBLICATION_BYTES = 128 * 1024;
+const CATALOG_TIMEOUT_MS = 6_500;
+const CATALOG_FRESH_FOR_SECONDS = 55 * 60;
+let lastRefreshRequest = 0;
+// A build-time snapshot keeps the first visit after a cold deployment useful
+// while the shared Postgres journal wakes up. It is never used in place of a
+// successful live read, and the live catalog replaces it on the next request.
+const fallbackCatalog = (catalogSnapshot as unknown as PublicMarket[])
+  .filter(market => market && typeof market.id === "string" && market.terms);
+
+class CatalogTimeoutError extends Error {}
+
+function requestStaleRefresh(markets: PublicMarket[]) {
+  const newest = markets.reduce((latest, market) => Math.max(latest, market.metadata?.syncedAt ?? 0), 0);
+  if (newest && Date.now() / 1_000 - newest < CATALOG_FRESH_FOR_SECONDS) return;
+  if (Date.now() - lastRefreshRequest < CATALOG_FRESH_FOR_SECONDS * 1_000) return;
+  const repository = process.env.GITHUB_REPOSITORY ?? "";
+  const token = process.env.GITHUB_DISPATCH_TOKEN ?? "";
+  if (!repository || !token) return;
+  lastRefreshRequest = Date.now();
+  try {
+    after(async () => {
+      const result = await dispatchMarketSync({ repository, token, limit: 8 })
+        .catch(() => ({ dispatched: false as const, reason: "dispatch-failed" }));
+      if (!result.dispatched) console.warn("Catalog refresh was not dispatched.", result.reason);
+    });
+  } catch {
+    // Direct route-handler tests and non-request invocations cannot schedule
+    // post-response work; the next real request will try again.
+    lastRefreshRequest = 0;
+  }
+}
+
+function within<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new CatalogTimeoutError("Catalog read timed out.")), milliseconds);
+    promise.then(
+      value => { clearTimeout(timer); resolve(value); },
+      error => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
 
 function clientKey(request: Request) {
   return (request.headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim()
@@ -65,16 +109,29 @@ function journalUnavailable(error?: unknown) {
 export async function GET() {
   const { vault } = publicConfig();
   if (!vault) return Response.json({ error: "The Stellar vault is not configured." }, { status: 503 });
+  const isProduction = process.env.NODE_ENV === "production";
+  let markets: PublicMarket[];
+  let snapshot = false;
   try {
-    const markets = process.env.NODE_ENV === "production"
-      ? await cachedMarketCatalog(vault)
-      : await loadMarketCatalog(vault);
-    return Response.json(markets, {
-      headers: {
-        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=300",
-      },
-    });
-  } catch (error) { return journalUnavailable(error); }
+    markets = await within(isProduction ? cachedMarketCatalog(vault) : loadMarketCatalog(vault), CATALOG_TIMEOUT_MS);
+  } catch (error) {
+    if (!fallbackCatalog.length) return journalUnavailable(error);
+    snapshot = true;
+    markets = fallbackCatalog;
+    console.warn("Serving the bundled market snapshot while the journal recovers.",
+      error instanceof CatalogTimeoutError ? "timeout" : "journal-error");
+  }
+  requestStaleRefresh(markets);
+  const maxAge = snapshot ? 10 : 30;
+  const staleWhileRevalidate = snapshot ? 120 : 300;
+  return Response.json(markets, {
+    headers: {
+      "Cache-Control": `public, s-maxage=${maxAge}, stale-while-revalidate=${staleWhileRevalidate}`,
+      "CDN-Cache-Control": `public, s-maxage=${maxAge}, stale-while-revalidate=${staleWhileRevalidate}`,
+      "Vercel-CDN-Cache-Control": `public, s-maxage=${maxAge}, stale-while-revalidate=${staleWhileRevalidate}`,
+      "X-Verdict-Catalog": snapshot ? "snapshot" : "live",
+    },
+  });
 }
 
 async function readPublication(request: Request) {

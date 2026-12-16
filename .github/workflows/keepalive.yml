@@ -3,7 +3,15 @@ name: Production keepalive
 on:
   schedule:
     # Keep the serverless catalog and Neon compute warm between user sessions.
+    # GitHub schedules are best-effort; push and CI-completion runs are the
+    # reliable fallback.
     - cron: "*/5 * * * *"
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Verify]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,15 +23,47 @@ concurrency:
 
 jobs:
   warm:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 8
     steps:
+      - name: Wait for the production deployment
+        env:
+          APP_ORIGIN: ${{ vars.APP_ORIGIN || 'https://verdict-markets.vercel.app' }}
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error --max-time 20 -o /dev/null "$APP_ORIGIN/api/health"; then
+              echo "Production is responding."
+              exit 0
+            fi
+            echo "Attempt $attempt: production is not ready yet."
+            sleep 10
+          done
+          echo "Production did not respond in time." >&2
+          exit 1
       - name: Warm the public catalog
         env:
           APP_ORIGIN: ${{ vars.APP_ORIGIN || 'https://verdict-markets.vercel.app' }}
         run: |
-          curl --fail --silent --show-error \
-            --max-time 90 --retry 3 --retry-delay 5 --retry-all-errors \
-            -o /tmp/verdict-markets.json \
-            "$APP_ORIGIN/api/markets"
-          node -e 'const rows = require("/tmp/verdict-markets.json"); if (!Array.isArray(rows)) process.exit(1); console.log(`Catalog warm: ${rows.length} markets.`);'
+          for attempt in $(seq 1 8); do
+            start=$(date +%s)
+            curl --fail --silent --show-error --dump-header /tmp/verdict-headers.txt \
+              --max-time 90 -o /tmp/verdict-markets.json \
+              "$APP_ORIGIN/api/markets"
+            elapsed=$(( $(date +%s) - start ))
+            source=$(grep -i '^x-verdict-catalog:' /tmp/verdict-headers.txt | tr -d '\r' | awk '{print $2}' || true)
+            node -e 'const rows = require("/tmp/verdict-markets.json"); if (!Array.isArray(rows)) process.exit(1); console.log(`Catalog warm: ${rows.length} markets in '"$elapsed"'s (source=${source || "unknown"}).`);'
+            if [ "$source" != "snapshot" ]; then
+              exit 0
+            fi
+            echo "Snapshot served; waiting for the live journal to wake."
+            sleep 8
+          done
+          echo "The catalog stayed on the bundled snapshot." >&2
+          exit 1
+      - name: Confirm API health
+        env:
+          APP_ORIGIN: ${{ vars.APP_ORIGIN || 'https://verdict-markets.vercel.app' }}
+        run: |
+          curl --fail --silent --show-error --max-time 30 "$APP_ORIGIN/api/health" \
+            | node -e 'let raw="";process.stdin.on("data",d=>raw+=d).on("end",()=>{const body=JSON.parse(raw);if(!body.ok)process.exit(1);console.log(`Health: ${body.service} ${body.commit || ""} ${body.network}`);});'

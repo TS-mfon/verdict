@@ -8,6 +8,7 @@ import { compactUsd, displayTime, priceCents, sourceLabel, timeUntil, type Publi
 import { readMarket } from "../lib/stellar.ts";
 import { marketFigures, selectMarkets, type MarketFilter } from "../lib/trading.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
+import { requestWorkerWake } from "../lib/wake.ts";
 import { GlassMarketHero } from "./glass-hero.tsx";
 import { useResource, useSession } from "./shell.tsx";
 
@@ -93,7 +94,7 @@ function MarketCard({ market, watched, onWatch }: { market: PublicMarket; watche
 export function MarketBoard({ glass = false }: { glass?: boolean }) {
   const { config, owner } = useSession();
   const { watching, toggle } = useWatchlist();
-  const { data, error } = useResource<PublicMarket[]>("/api/markets", 9_000);
+  const { data, error } = useResource<PublicMarket[]>("/api/markets", 9_000, "verdict:market-catalog");
   const searchInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<MarketFilter>("All markets");
   const [query, setQuery] = useState("");
@@ -103,6 +104,18 @@ export function MarketBoard({ glass = false }: { glass?: boolean }) {
   const open = markets.filter(row => marketStatus(row) === "Open").length;
   const reviewing = markets.filter(row => !row.outcome && Date.now() >= row.closesAt * 1000).length;
   const settled = markets.filter(row => !!row.outcome).length;
+
+  useEffect(() => {
+    if (!reviewing) return;
+    // GitHub schedules are best-effort. A visitor opening the board is a
+    // reliable moment to nudge the settlement worker when reviews are due.
+    try {
+      const last = Number(sessionStorage.getItem("verdict:review-wake") ?? "0");
+      if (Date.now() - last < 10 * 60 * 1_000) return;
+      sessionStorage.setItem("verdict:review-wake", String(Date.now()));
+    } catch { /* Private browsing can disable session storage. */ }
+    void requestWorkerWake("markets-review-due");
+  }, [reviewing]);
   const rows = (() => {
     const selected = selectMarkets(markets, filter, query, Math.floor(Date.now() / 1000))
       .filter(market => filter !== "Watching" || watching.has(market.id));
@@ -157,7 +170,13 @@ export function MarketBoard({ glass = false }: { glass?: boolean }) {
       }}>Clear filters</button>}
       {!!config.curator && owner === config.curator && <Link className="button primary" href="/admin">Create a market</Link>}
     </section>}
-    {!data && !error && <p role="status" className="empty-state">Loading markets…</p>}
+    {!data && !error && <div className="market-grid market-skeleton" role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">Loading markets…</span>
+      {Array.from({ length: 6 }, (_, index) => <article className="market-card skeleton-card" key={index} aria-hidden="true">
+        <div className="skeleton-line short" /><div className="skeleton-line title" /><div className="skeleton-line" />
+        <div className="skeleton-line medium" /><div className="skeleton-bar" /><div className="skeleton-sides" />
+      </article>)}
+    </div>}
     {rows.length > 0 && <div className="market-grid">{rows.slice(0, limit).map(market => <MarketCard key={market.id}
       market={market} watched={watching.has(market.id)} onWatch={toggle} />)}</div>}
     {rows.length > limit && <button className="button load-more" onClick={() => setLimit(value => value + 12)}>Show more markets</button>}

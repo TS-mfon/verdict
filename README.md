@@ -6,7 +6,7 @@
 
 One Stellar USDC vault · a unique deposit address for every trader · GenLayer-reviewed outcomes · immediate winner payouts · CCTP withdrawals to Base and Arbitrum.
 
-[Live app](https://verdict-markets.vercel.app) · [API health](https://verdict-markets.vercel.app/api/config) · [Architecture](#architecture) · [Deployments](#live-testnet-deployments) · [Verification](#verification) · [Security](#security-model)
+[Live app](https://verdict-markets.vercel.app) · [API health](https://verdict-markets.vercel.app/api/health) · [Architecture](#architecture) · [Deployments](#live-testnet-deployments) · [Verification](#verification) · [Security](#security-model)
 
 [![Verify](https://github.com/TS-mfon/verdict/actions/workflows/ci.yml/badge.svg)](https://github.com/TS-mfon/verdict/actions/workflows/ci.yml)
 [![Settlement worker](https://github.com/TS-mfon/verdict/actions/workflows/worker.yml/badge.svg)](https://github.com/TS-mfon/verdict/actions/workflows/worker.yml)
@@ -154,6 +154,8 @@ The API and worker share terms through Postgres. When a curator stages or confir
 
 The sync is idempotent by `(source, source_id)`: a retry updates metadata and never creates a duplicate market. If a creation fails, the remaining markets still refresh and the failure is returned in the bounded sync summary.
 
+The app also heals the schedule. When `GET /api/markets` sees a catalog whose newest `syncedAt` is older than 55 minutes, it dispatches the same `market-sync` event after the response. The worker exits early when another run already refreshed the catalog, so duplicate dispatches are cheap. A build-time snapshot (`src/data/catalog-snapshot.json`) is served for at most the first few seconds of a cold Neon start, then replaced by the live journal on the next request. Returning browsers also paint their last catalog from local storage while the network refreshes it.
+
 ## Live testnet deployments
 
 | Component | Network | Address / identifier |
@@ -182,6 +184,7 @@ Machine-readable receipts live in [`artifacts/deployments`](artifacts/deployment
 - Two registrations produce different muxed contract addresses backed by the same vault.
 - Duplicate registration is idempotent.
 - Muxed-address deposit, native withdrawal, and unauthorized `create_market` rejection were exercised live.
+- A fresh wallet was funded through the production faucet, signed its USDC trustline, registered on the live vault, received a `W…` payment address, and was paid by a second account. The vault credited the deposit in transaction `e556b2d9c1456fc0ae73512e2384df6735c9867af26d34d6c3a1d7235f067dba`; the registration is `223845bcaf6e14a814b628bcffa0d2db6afaae5e8303c23ff32d465382dd8c92`.
 - GenLayer resolved Polymarket market `3244610` to a finalized `NO` with evidence hash `6baa6d5987fb1e6c7ded829e83bd258a67b576b6aefd7d23bb14f53ae1ddd798`.
 - The final GenLayer resolver submission is `0x514361b51297a5cbee377f45c1bc0a442e29a1a935294a2b95afe81c7d0478ee`.
 - The live review submission is `0x09026e4b2f3aadd350aad5093b29506a353546ac1ee1aa630c28e193481f0ead`.
@@ -328,7 +331,7 @@ python3 -B -m unittest discover -s contracts/genlayer/tests
 | Check | Current result |
 | --- | --- |
 | TypeScript typecheck | clean |
-| Unit / integration | 115 passing |
+| Unit / integration | 117 passing |
 | Chromium E2E | 20 passing |
 | Interactive UI agent | 8 scenarios, 37 steps, 0 findings |
 | Backend/API agent | 65 probes, 0 failed |
@@ -369,7 +372,9 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 
 - Inbound EVM → Stellar CCTP is not implemented.
 - The CCTP destination relayer still needs gas on Base Sepolia and Arbitrum Sepolia.
-- Telegram requires a bot token and an explicit chat allowlist.
+- The Base Sepolia relayer (`0x5947A1ebAfa05847afC1a5BB73192f041d371D61`) currently has a zero ETH balance; fund it before live destination mints.
+- Telegram requires a bot token and an explicit chat allowlist. The workflow deliberately skips polling when `TELEGRAM_BOT_TOKEN` is absent.
+- The shared Neon credential should be rotated once more and the new URL applied to Vercel and the GitHub `DATABASE_URL` secret together. No secret was committed to Git.
 - The passkey flow needs a hosted acceptance test and an independent review before custody use.
 - The market chart is visit-scoped; there is no server-backed historical volume index yet.
 - StudioNext and Stellar testnet RPCs are intermittently flaky; production clients must retry idempotently.

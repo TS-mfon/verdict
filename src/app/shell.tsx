@@ -28,9 +28,17 @@ export async function getJson<T>(url: string, options?: RequestInit): Promise<T>
   }
 }
 
-export function useResource<T>(url: string, interval = 0) {
+export function useResource<T>(url: string, interval = 0, cacheKey?: string) {
   const [result, setResult] = useState<{ url: string; data?: T; error?: string }>();
   const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!cacheKey || typeof window === "undefined") return;
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheKey) ?? "null") as { url?: string; data?: T } | null;
+      if (cached?.url !== url || cached.data === undefined) return;
+      setResult(previous => previous?.url === url && previous.data !== undefined ? previous : { url, data: cached.data });
+    } catch { /* A corrupt cache is simply ignored. */ }
+  }, [cacheKey, url]);
   useEffect(() => {
     if (!url) return;
     const controller = new AbortController();
@@ -40,7 +48,12 @@ export function useResource<T>(url: string, interval = 0) {
       running = true;
       try {
         const next = await getJson<T>(url, { signal: controller.signal });
-        if (!controller.signal.aborted) setResult({ url, data: next });
+        if (!controller.signal.aborted) {
+          setResult({ url, data: next });
+          if (cacheKey) {
+            try { localStorage.setItem(cacheKey, JSON.stringify({ url, data: next })); } catch { /* Storage can be full or disabled. */ }
+          }
+        }
       } catch (error) {
         if (!controller.signal.aborted) setResult(previous => ({ url, data: previous?.url === url ? previous.data : undefined,
           error: error instanceof Error ? error.message : "Could not load data." }));
@@ -49,7 +62,7 @@ export function useResource<T>(url: string, interval = 0) {
     void update();
     const timer = interval > 0 ? setInterval(update, interval) : undefined;
     return () => { controller.abort(); clearInterval(timer); };
-  }, [url, interval, version]);
+  }, [cacheKey, url, interval, version]);
   const current = result?.url === url ? result : undefined;
   return { data: current?.data, error: current?.error ?? "", refresh: () => setVersion(value => value + 1) };
 }

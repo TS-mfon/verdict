@@ -3,6 +3,8 @@ name: Verdict settlement worker
 on:
   schedule:
     - cron: "*/5 * * * *"
+  push:
+    branches: [main]
   repository_dispatch:
     types: [worker-wake, market-terms]
   workflow_dispatch:

@@ -48,7 +48,8 @@ test("Bradbury deployment uses the signed envelope hash for EVM receipt and CLI 
   const run = promisify(execFile);
   const environment = { NODE_ENV: "test", GENLAYER_NETWORK: "bradbury", GENLAYER_RPC_URL: endpoint, GENLAYER_SIGNER_KEY: key } as const;
   const launch = (...args: string[]) => run(process.execPath, ["--import", "tsx", "scripts/deploy-genlayer.ts", ...args], {
-    env: environment, timeout: 20_000,
+    // Two subprocess launches share a cold tsx start on busy CI runners.
+    env: environment, timeout: 60_000,
   }).catch((error: { stdout?: string; stderr?: string }) => ({ stdout: error.stdout ?? "", stderr: error.stderr ?? "" }));
   const fresh = await launch();
   assert.ok(envelope);

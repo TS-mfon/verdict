@@ -4,6 +4,15 @@ on:
   schedule:
     # Hourly, offset from the settlement worker so the two jobs never share a run minute.
     - cron: "17 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - "src/lib/imports.ts"
+      - "src/lib/terms.ts"
+      - "src/server/market-sync.ts"
+      - "src/server/market-creation.ts"
+      - "scripts/sync-markets.ts"
+      - ".github/workflows/market-sync.yml"
   repository_dispatch:
     types: [market-sync]
   workflow_dispatch:
@@ -38,7 +47,12 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Refresh live Polymarket markets and metadata
-        run: npm run market:sync
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "push" ]; then
+            npm run market:sync
+          else
+            npm run market:sync -- --if-stale
+          fi
       - name: Verify shared Postgres journal
         if: always()
         run: npm run journal:checkpoint

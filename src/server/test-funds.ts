@@ -7,6 +7,7 @@ const FRIENDBOT_URL = "https://friendbot.stellar.org";
 const FUND_AMOUNT = "50";
 const COOLDOWN_MS = 10 * 60 * 1_000;
 const recentFunding = new Map<string, number>();
+const fundingInFlight = new Set<string>();
 
 export type TestFundsResult = {
   owner: string;
@@ -30,6 +31,40 @@ async function loadAccount(server: Horizon.Server, owner: string) {
     const status = (error as { response?: { status?: number } })?.response?.status;
     if (status === 404) return undefined;
     throw error;
+  }
+}
+
+type RecentPayment = {
+  type?: string;
+  source_account?: string;
+  asset_type?: string;
+  asset_code?: string;
+  asset_issuer?: string;
+  created_at?: string;
+};
+
+/**
+ * Serverless instances do not share the in-memory cooldown. Horizon is the
+ * durable ledger, so check the recipient's recent payments before sending
+ * another faucet grant. Returning undefined means the check was unavailable
+ * and the in-memory guard remains the only protection.
+ */
+async function fundedRecently(server: Horizon.Server, treasury: string, owner: string, now: number) {
+  try {
+    const page = await retryTransient(() => server.payments()
+      .forAccount(owner)
+      .order("desc")
+      .limit(20)
+      .call());
+    for (const record of page.records as unknown as RecentPayment[]) {
+      if (record.type !== "payment" || record.source_account !== treasury) continue;
+      if (record.asset_type === "native" || record.asset_code !== "USDC" || record.asset_issuer !== USDC_ISSUER) continue;
+      const createdAt = Date.parse(record.created_at ?? "");
+      if (Number.isFinite(createdAt) && now >= createdAt && now - createdAt < COOLDOWN_MS) return true;
+    }
+    return false;
+  } catch {
+    return undefined;
   }
 }
 
@@ -84,6 +119,9 @@ export async function requestTestFunds(owner: string, now = Date.now()): Promise
   if (!StrKey.isValidEd25519PublicKey(owner)) {
     throw new Error("Test funds support Stellar wallet accounts. Passkey accounts are funded through the vault.");
   }
+  if (fundingInFlight.has(owner)) {
+    throw new Error("Test funds are already being prepared for this wallet. Wait a moment, then try again.");
+  }
   const treasury = treasuryKey();
   if (!treasury) throw new Error("Test funds are not configured on this deployment.");
   const server = new Horizon.Server(HORIZON_URL);
@@ -113,25 +151,36 @@ export async function requestTestFunds(owner: string, now = Date.now()): Promise
   if (last !== undefined && now - last < COOLDOWN_MS) {
     throw new Error("Test funds were requested recently. Wait a few minutes, then try again.");
   }
+  const ledgerRecent = await fundedRecently(server, treasury.publicKey(), owner, now);
+  if (ledgerRecent) {
+    recentFunding.set(owner, now);
+    throw new Error("Test funds were requested recently. Wait a few minutes, then try again.");
+  }
 
   if (treasury.publicKey() === owner) throw new Error("The test treasury cannot fund itself.");
-  const source = await retryTransient(() => server.loadAccount(treasury.publicKey()));
-  const fee = await retryTransient(() => server.fetchBaseFee());
-  const payment = new TransactionBuilder(source, { fee: String(fee), networkPassphrase: Networks.TESTNET })
-    .addOperation(Operation.payment({
-      destination: owner,
-      asset: new Asset("USDC", USDC_ISSUER),
-      amount: FUND_AMOUNT,
-    }))
-    .setTimeout(180)
-    .build();
-  payment.sign(treasury);
-  const receipt = await retryTransient(() => server.submitTransaction(payment));
-  if (receipt.hash !== Buffer.from(payment.hash()).toString("hex")) throw new Error("Stellar did not confirm the test funding payment.");
-  recentFunding.set(owner, now);
-  return { owner, accountCreated, needsTrustline: false, funded: true, alreadyFunded: false, amount: FUND_AMOUNT, balance: FUND_AMOUNT };
+  fundingInFlight.add(owner);
+  try {
+    const source = await retryTransient(() => server.loadAccount(treasury.publicKey()));
+    const fee = await retryTransient(() => server.fetchBaseFee());
+    const payment = new TransactionBuilder(source, { fee: String(fee), networkPassphrase: Networks.TESTNET })
+      .addOperation(Operation.payment({
+        destination: owner,
+        asset: new Asset("USDC", USDC_ISSUER),
+        amount: FUND_AMOUNT,
+      }))
+      .setTimeout(180)
+      .build();
+    payment.sign(treasury);
+    const receipt = await retryTransient(() => server.submitTransaction(payment));
+    if (receipt.hash !== Buffer.from(payment.hash()).toString("hex")) throw new Error("Stellar did not confirm the test funding payment.");
+    recentFunding.set(owner, now);
+    return { owner, accountCreated, needsTrustline: false, funded: true, alreadyFunded: false, amount: FUND_AMOUNT, balance: FUND_AMOUNT };
+  } finally {
+    fundingInFlight.delete(owner);
+  }
 }
 
 export function resetTestFundingForTests() {
   recentFunding.clear();
+  fundingInFlight.clear();
 }
