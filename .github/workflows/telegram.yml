@@ -22,7 +22,10 @@ jobs:
       TELEGRAM_ALLOWED_CHAT_IDS: ${{ vars.TELEGRAM_ALLOWED_CHAT_IDS }}
       TELEGRAM_OFFSET_PATH: .telegram-state/offset.json
       GITHUB_REPOSITORY: ${{ github.repository }}
-      GITHUB_DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN }}
+      # GitHub reserves the GITHUB_ prefix for secret names, so the Actions
+      # secret is stored as VERDICT_DISPATCH_TOKEN and exposed under the name
+      # the bot already reads.
+      GITHUB_DISPATCH_TOKEN: ${{ secrets.VERDICT_DISPATCH_TOKEN }}
       NEXT_PUBLIC_STELLAR_VAULT: ${{ secrets.NEXT_PUBLIC_STELLAR_VAULT }}
       NEXT_PUBLIC_CURATOR_ADDRESS: ${{ vars.NEXT_PUBLIC_CURATOR_ADDRESS }}
       NEXT_PUBLIC_RELAYER_ADDRESS: ${{ vars.NEXT_PUBLIC_RELAYER_ADDRESS }}
