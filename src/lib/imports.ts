@@ -2,6 +2,7 @@ import { importUrl, objectRecord, parseTerms, type MarketTerms, type SourceKind 
 import type { MarketMetadata } from "./market-metadata.ts";
 import { gammaFeed } from "./gamma.ts";
 import { kalshiFeed } from "./kalshi.ts";
+import { categorizeMarket } from "./categories.ts";
 
 type ExternalSource = Exclude<SourceKind, "official">;
 export type PolymarketVersion = "v1" | "v2";
@@ -85,7 +86,16 @@ export function polymarketSnapshot(input: unknown, id: string, now = Math.floor(
   if (closesAt === undefined) throw new Error("Choose an open Polymarket listing with YES and NO outcomes.");
   const events = Array.isArray(data.events) ? data.events : [];
   const event = events[0] && typeof events[0] === "object" ? events[0] as Record<string, unknown> : undefined;
+  const tags = [...(Array.isArray(data.tags) ? data.tags : []), ...(Array.isArray(event?.tags) ? event.tags : [])]
+    .map(tag => typeof tag === "string" ? tag : tag && typeof tag === "object" && "label" in tag ? String(tag.label) : "")
+    .filter(Boolean);
   const { yesPrice, noPrice } = outcomePrices(data);
+  const labels = choices(data.outcomes).map(label => typeof label === "string" ? label.toLowerCase() : "");
+  const tokenIds = choices(data.clobTokenIds).map(token => typeof token === "string" ? token : "");
+  const category = categorizeMarket({
+    question: String(data.question), eventTitle: text(event?.title), slug: text(data.slug),
+    description: text(data.description), tags,
+  });
   return {
     id,
     question: String(data.question),
@@ -98,6 +108,11 @@ export function polymarketSnapshot(input: unknown, id: string, now = Math.floor(
       slug: text(data.slug),
       eventTitle: text(event?.title),
       image: text(data.image) ?? text(data.icon),
+      category: category.slug,
+      categoryLabel: category.label,
+      eventSlug: text(event?.slug),
+      yesTokenId: tokenIds[labels.indexOf("yes")] || undefined,
+      noTokenId: tokenIds[labels.indexOf("no")] || undefined,
       endDate: text(data.endDate),
       active: data.active === true,
       closed: data.closed === true,

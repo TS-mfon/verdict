@@ -80,6 +80,7 @@ test("hourly sync creates each source market once, then refreshes metadata only"
   assert.deepEqual(first.errors, []);
   assert.equal((await journal.markets()).length, 2);
   assert.equal((await journal.listMarketMetadata()).length, 2);
+  assert.equal((await journal.listMarketPrices("1")).length, 1);
 
   const second = await syncPolymarketMarkets(journal, { limit: 2, createMissing: true }, {
     list: async () => snapshots, create, now: () => now + 3_600, log: () => undefined,
@@ -89,6 +90,28 @@ test("hourly sync creates each source market once, then refreshes metadata only"
   assert.equal(second.updated, 2);
   assert.equal((await journal.markets()).length, 2);
   assert.equal((await journal.listMarketMetadata())[0].syncedAt, now + 3_600);
+  assert.equal((await journal.listMarketPrices("1")).length, 2);
+});
+
+test("a later poll adds new markets without clearing previously imported ones", async (t) => {
+  const journal = new LocalJournal(new Journal(":memory:"));
+  t.after(() => journal.close());
+  await journal.bindVault(vault);
+  let sequence = 0;
+  const create = async (published: MarketTerms, store: JournalStore) => {
+    sequence += 1;
+    return seed(store, published.source_event_id, sequence);
+  };
+  const first = await syncPolymarketMarkets(journal, { limit: 3, createMissing: true }, {
+    list: async () => [snapshot("401"), snapshot("402")], create, now: () => now, log: () => undefined,
+  });
+  assert.equal(first.created, 2);
+  const second = await syncPolymarketMarkets(journal, { limit: 3, createMissing: true }, {
+    list: async () => [snapshot("403")], create, now: () => now + 3_600, log: () => undefined,
+  });
+  assert.equal(second.created, 1);
+  assert.equal((await journal.markets()).length, 3);
+  assert.deepEqual((await journal.listMarketMetadata()).map(row => row.sourceId).sort(), ["401", "402", "403"]);
 });
 
 test("a failed creation is reported without losing metadata refreshes for other markets", async (t) => {

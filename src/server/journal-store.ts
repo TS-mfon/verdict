@@ -5,9 +5,12 @@ import {
   type Cursor,
   type Market,
   type MarketData,
+  type MarketPricePoint,
   type MarketProgress,
+  type ProfilePatch,
   type PublicMarket,
   type PublicWithdrawal,
+  type UserProfile,
   type VaultEvent,
   type Withdrawal,
   type WithdrawalData,
@@ -33,6 +36,15 @@ export interface JournalStore {
   listMarkets(): Promise<PublicMarket[]>;
   upsertMarketMetadata(metadata: MarketMetadata): Promise<void>;
   listMarketMetadata(): Promise<MarketMetadata[]>;
+  recordMarketPrice(point: MarketPricePoint): Promise<void>;
+  listMarketPrices(marketId: string, since?: number, limit?: number): Promise<MarketPricePoint[]>;
+  getProfile(owner: string): Promise<UserProfile | undefined>;
+  findProfileByUsername(username: string): Promise<UserProfile | undefined>;
+  saveProfile(owner: string, patch: ProfilePatch): Promise<UserProfile>;
+  createTelegramLink(owner: string, code: string, expires: number): Promise<void>;
+  consumeTelegramLink(code: string, chatId: string, username: string | undefined, now?: number): Promise<string | undefined>;
+  clearTelegramLink(owner: string): Promise<void>;
+  getProfileByTelegram(chatId: string): Promise<UserProfile | undefined>;
   listWithdrawals(): Promise<PublicWithdrawal[]>;
   listWithdrawalsByOwner(owner: string, limit?: number): Promise<PublicWithdrawal[]>;
   markets(): Promise<Market[]>;
@@ -66,6 +78,17 @@ export class LocalJournal implements JournalStore {
   async listMarkets() { return this.journal.listMarkets(); }
   async upsertMarketMetadata(metadata: MarketMetadata) { this.journal.upsertMarketMetadata(metadata); }
   async listMarketMetadata() { return this.journal.listMarketMetadata(); }
+  async recordMarketPrice(point: MarketPricePoint) { this.journal.recordMarketPrice(point); }
+  async listMarketPrices(marketId: string, since = 0, limit = 1_000) { return this.journal.listMarketPrices(marketId, since, limit); }
+  async getProfile(owner: string) { return this.journal.getProfile(owner); }
+  async findProfileByUsername(username: string) { return this.journal.findProfileByUsername(username); }
+  async saveProfile(owner: string, patch: ProfilePatch) { return this.journal.saveProfile(owner, patch); }
+  async createTelegramLink(owner: string, code: string, expires: number) { this.journal.createTelegramLink(owner, code, expires); }
+  async consumeTelegramLink(code: string, chatId: string, username: string | undefined, now = Math.floor(Date.now() / 1_000)) {
+    return this.journal.consumeTelegramLink(code, chatId, username, now);
+  }
+  async clearTelegramLink(owner: string) { this.journal.clearTelegramLink(owner); }
+  async getProfileByTelegram(chatId: string) { return this.journal.getProfileByTelegram(chatId); }
   async listWithdrawals() { return this.journal.listWithdrawals(); }
   async listWithdrawalsByOwner(owner: string, limit?: number) { return this.journal.listWithdrawalsByOwner(owner, limit); }
   async markets() { return this.journal.markets(); }

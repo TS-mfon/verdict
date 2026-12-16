@@ -24,7 +24,8 @@
     "market:sync": "node --env-file-if-exists=.env.local --import tsx scripts/sync-markets.ts",
     "market:snapshot": "node --import tsx scripts/snapshot-catalog.ts",
     "deploy:stellar": "node --env-file-if-exists=.env.local --import tsx scripts/deploy-stellar.ts",
-    "deploy:genlayer": "node --env-file-if-exists=.env.local --import tsx scripts/deploy-genlayer.ts"
+    "deploy:genlayer": "node --env-file-if-exists=.env.local --import tsx scripts/deploy-genlayer.ts",
+    "telegram:setup": "node --env-file-if-exists=.env.local --import tsx scripts/telegram-setup.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.4.0",

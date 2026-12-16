@@ -2,18 +2,19 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Fingerprint, Link2, Wallet } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDownLeft, ArrowUpRight, Fingerprint, Link2, Settings, Wallet } from "lucide-react";
+import { useRef, useState } from "react";
 import { scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import { formatUsdc } from "../lib/amounts.ts";
 import { quoteCrossChainWithdrawal } from "../lib/cashout.ts";
 import { CCTP_ROUTES, stellarExplorer } from "../lib/config.ts";
-import { type PublicMarket, type PublicWithdrawal } from "../lib/public.ts";
-import { bytes32, i128, muxedDepositAddress, readContract, readPosition, remoteEvmRecipient, stellarAddress, toHex, verifyMuxedDeposit, type MarketPosition } from "../lib/stellar.ts";
+import { type PublicWithdrawal } from "../lib/public.ts";
+import { bytes32, i128, muxedDepositAddress, readContract, remoteEvmRecipient, stellarAddress, toHex, verifyMuxedDeposit } from "../lib/stellar.ts";
 import { parseTradeInput } from "../lib/trading.ts";
 import { connectPayoutWallet } from "../lib/wallet.ts";
 import { ensureTestWallet } from "../lib/test-funds.ts";
 import { shortAddress, useResource, useSession } from "./shell.tsx";
+import { PositionsPreview } from "./positions.tsx";
 
 type CashoutQuote = ReturnType<typeof quoteCrossChainWithdrawal>;
 type FundingView = "overview" | "add" | "withdraw";
@@ -229,7 +230,7 @@ const withdrawalStatus: Record<string, string> = {
   MINTED: "Delivered",
 };
 
-function Withdrawals() {
+export function Withdrawals() {
   const { owner, revision } = useSession();
   const { data, error } = useResource<PublicWithdrawal[]>(owner ? "/api/withdrawals?owner=" + owner + "&refresh=" + revision : "", 7_500);
   return <section className="panel withdrawals">
@@ -248,64 +249,6 @@ function Withdrawals() {
         </div>
       </article>;
     })}
-  </section>;
-}
-
-function Positions() {
-  const { config, owner, revision } = useSession();
-  const { data: catalog, error, refresh } = useResource<PublicMarket[]>("/api/markets", 15_000, "verdict:market-catalog");
-  const [snapshot, setSnapshot] = useState<{ key: string; positions: Map<string, MarketPosition>; incomplete: boolean }>();
-  const key = config.vault + ":" + owner;
-  const marketIds = catalog?.map(market => market.id).join(",");
-  useEffect(() => {
-    if (!owner || !config.vault || marketIds === undefined) return;
-    const ids = marketIds ? marketIds.split(",") : [];
-    let active = true;
-    let reading = false;
-    async function readAll() {
-      if (reading) return;
-      reading = true;
-      const fresh = new Map<string, MarketPosition>();
-      const failed: string[] = [];
-      try {
-        for (let i = 0; i < ids.length && active; i += 4) {
-          const batch = ids.slice(i, i + 4);
-          const results = await Promise.allSettled(batch.map(id => readPosition(config, owner, id)));
-          results.forEach((result, index) => {
-            if (result.status === "rejected") failed.push(batch[index]);
-            else if (result.value.yes + result.value.no > 0n) fresh.set(batch[index], result.value);
-          });
-        }
-        if (active) setSnapshot(previous => {
-          const positions = new Map(fresh);
-          for (const id of failed) {
-            const known = previous?.key === key ? previous.positions.get(id) : undefined;
-            if (known) positions.set(id, known);
-          }
-          return { key, positions, incomplete: failed.length > 0 };
-        });
-      } finally { reading = false; }
-    }
-    void readAll();
-    const timer = setInterval(readAll, 20_000);
-    return () => { active = false; clearInterval(timer); };
-  }, [marketIds, config, owner, key, revision]);
-  const loaded = snapshot?.key === key ? snapshot : undefined;
-  const rows = catalog?.flatMap(market => {
-    const position = loaded?.positions.get(market.id);
-    return position ? [{ market, position }] : [];
-  }) ?? [];
-  return <section className="panel portfolio-positions">
-    <h2>Your positions</h2>
-    {error && <p className="inline-error" role="alert">Couldn’t refresh your markets. <button className="text-link plain-button" onClick={refresh}>Try again</button></p>}
-    {!loaded && !error && <p className="subtle" role="status">Checking your positions…</p>}
-    {loaded?.incomplete && <p className="subtle">Some positions are still unavailable. We’ll check again shortly.</p>}
-    {loaded && !error && !loaded.incomplete && !rows.length && <p className="subtle">Your shares and pooled predictions will show up here after trading.</p>}
-    {rows.map(({ market, position }) => <Link className="position-row" href={"/markets/" + market.id} key={market.id}>
-      <div><strong>{market.terms.question}</strong>
-        <span>{[position.yes ? formatUsdc(position.yes) + " Yes" : "", position.no ? formatUsdc(position.no) + " No" : ""].filter(Boolean).join(" · ")}</span></div>
-      <span>{position.claimed ? "Collected" : market.outcome ? "View result" : "View market"} <ArrowRight size={15} /></span>
-    </Link>)}
   </section>;
 }
 
@@ -360,6 +303,8 @@ export function Portfolio({ initialView }: { initialView: FundingView }) {
   return <>
     <div className="page-heading"><div><h1>Portfolio</h1><p>Manage your funds and follow your positions.</p></div>
       {!!owner && <div className="portfolio-heading-actions">{walletMode === "passkey" && <span className="wallet-mode"><Fingerprint size={13} /> Passkey</span>}
+        <Link className="button" href="/settings"><Settings size={15} /> Settings</Link>
+        <Link className="button" href="/profile">Profile</Link>
         <button className="button" disabled={!!busy} onClick={disconnect}>Disconnect</button></div>}</div>
     {!owner && <section className="empty-state"><Wallet size={28} /><h2>Connect your account</h2>
       <p>Use a Stellar wallet or create a passkey account. No seed phrase, no fee prompt.</p>
@@ -388,7 +333,7 @@ export function Portfolio({ initialView }: { initialView: FundingView }) {
         <div className="funding-heading"><h2>Withdraw funds</h2><button type="button" className="text-link plain-button" onClick={showOverview}>Overview</button></div>
         <PayoutForm key={owner + ":" + config.vault} balance={account.balance} />
       </section>}
-      <Positions /><Withdrawals />
+      <PositionsPreview />
     </>}
   </>;
 }

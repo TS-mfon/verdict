@@ -11,6 +11,7 @@ import { dispatchMarketSync, dispatchWorkerTerms } from "../../../server/wake.ts
 import type { AppConfig } from "../../../lib/config.ts";
 import type { PublicMarket } from "../../../lib/public.ts";
 import catalogSnapshot from "../../../data/catalog-snapshot.json";
+import { categorizeMarket } from "../../../lib/categories.ts";
 import { after } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +26,16 @@ let lastRefreshRequest = 0;
 // successful live read, and the live catalog replaces it on the next request.
 const fallbackCatalog = (catalogSnapshot as unknown as PublicMarket[])
   .filter(market => market && typeof market.id === "string" && market.terms);
+
+function withCategory(market: PublicMarket): PublicMarket {
+  if (!market.metadata || market.metadata.category) return market;
+  const category = categorizeMarket({
+    question: market.terms.question,
+    eventTitle: market.metadata.eventTitle,
+    slug: market.metadata.slug,
+  });
+  return { ...market, metadata: { ...market.metadata, category: category.slug, categoryLabel: category.label } };
+}
 
 class CatalogTimeoutError extends Error {}
 
@@ -121,6 +132,7 @@ export async function GET() {
     console.warn("Serving the bundled market snapshot while the journal recovers.",
       error instanceof CatalogTimeoutError ? "timeout" : "journal-error");
   }
+  markets = markets.map(withCategory);
   requestStaleRefresh(markets);
   const maxAge = snapshot ? 10 : 30;
   const staleWhileRevalidate = snapshot ? 120 : 300;

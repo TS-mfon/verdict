@@ -3,7 +3,7 @@ import type { PublicMarket } from "./public.ts";
 import type { ChainMarket, Side } from "./stellar.ts";
 
 export type TradeAction = "Buy" | "Sell";
-type Pool = Pick<ChainMarket, "kind" | "yesReserve" | "noReserve" | "yesTotal" | "noTotal">;
+type Pool = Pick<ChainMarket, "kind" | "yesReserve" | "noReserve" | "yesTotal" | "noTotal" | "collateral">;
 export type MarketFilter = "All markets" | "Ending soon" | "Pooled" | "Tradable" | "Settled" | "Watching";
 
 export function parseTradeInput(input: string) {
@@ -21,6 +21,17 @@ export function marketFigures(pool: Pool | null) {
   if (total <= 0n) return null;
   const yes = Number((amm ? pool.noReserve : pool.yesTotal) * 100n / total);
   return { yes, no: 100 - yes };
+}
+
+/**
+ * Dust in a fresh pool can otherwise print a misleading 0¢ / 100¢ quote.
+ * Until the pool has at least one USDC of collateral and a non-extreme price,
+ * the imported source quote is the better public figure.
+ */
+export function meaningfulMarketFigures(pool: Pool | null, minimumCollateral = 1_0000000n) {
+  const figures = marketFigures(pool);
+  if (!figures || !pool || pool.collateral < minimumCollateral) return null;
+  return figures.yes > 0 && figures.yes < 100 ? figures : null;
 }
 
 export function quoteTrade(pool: Pool | null, side: Side, action: TradeAction, amount: bigint) {

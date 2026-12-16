@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { marketFigures, parseTradeInput, quoteTrade, selectMarkets } from "../src/lib/trading.ts";
+import { marketFigures, meaningfulMarketFigures, parseTradeInput, quoteTrade, selectMarkets } from "../src/lib/trading.ts";
 import type { PublicMarket } from "../src/lib/public.ts";
 
-const pools = { yesTotal: 30_000_000n, noTotal: 70_000_000n, yesReserve: 20_000_000n, noReserve: 80_000_000n };
+const pools = { yesTotal: 30_000_000n, noTotal: 70_000_000n, yesReserve: 20_000_000n, noReserve: 80_000_000n,
+  collateral: 100_000_000n };
 const markets = [
   { id: "1", kind: "Amm", closesAt: 2000, terms: { question: "Will Cedar reach the final?" } },
   { id: "2", kind: "Pooled", closesAt: 1000, terms: { question: "Will the port open?" } },
@@ -41,6 +42,12 @@ test("market figures distinguish AMM prices from stake share and empty markets",
   assert.deepEqual(marketFigures({ ...pools, kind: "Amm" }), { yes: 80, no: 20 });
   assert.deepEqual(marketFigures({ ...pools, kind: "Pooled" }), { yes: 30, no: 70 });
   assert.equal(marketFigures({ ...pools, kind: "Pooled", yesTotal: 0n, noTotal: 0n }), null);
+});
+
+test("dust and extreme pools do not replace the imported source quote", () => {
+  assert.deepEqual(meaningfulMarketFigures({ ...pools, kind: "Pooled" }), { yes: 30, no: 70 });
+  assert.equal(meaningfulMarketFigures({ ...pools, kind: "Pooled", collateral: 100_000n }), null);
+  assert.equal(meaningfulMarketFigures({ ...pools, kind: "Amm", noReserve: 0n }), null);
 });
 
 test("discovery handles closed and settled markets, sorting and search without mutating source data", () => {

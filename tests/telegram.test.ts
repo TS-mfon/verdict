@@ -57,3 +57,12 @@ test("market openness is based on the outcome and review cutoff", () => {
   assert.equal(marketOpen(market("1", 2), 2_000), false);
   assert.equal(marketOpen(market("1", 2_000, "VOID"), 1_000), false);
 });
+
+test("Telegram exposes a complete command center and private-chat access", async () => {
+  const { TELEGRAM_COMMANDS, telegramChatAccess } = await import("../src/server/telegram.ts");
+  assert.deepEqual(TELEGRAM_COMMANDS.map(command => command.command), ["start", "markets", "market", "portfolio", "profile", "review", "link", "wake", "help"]);
+  assert.equal(new Set(TELEGRAM_COMMANDS.map(command => command.command)).size, TELEGRAM_COMMANDS.length);
+  assert.equal(telegramChatAccess(123, "private"), true);
+  assert.equal(telegramChatAccess(123, "group", ""), false);
+  assert.equal(telegramChatAccess(123, "group", "123"), true);
+});

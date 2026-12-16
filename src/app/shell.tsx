@@ -297,6 +297,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <nav aria-label="Main navigation">
           <Link href="/markets" aria-current={path === "/markets" || path.startsWith("/markets/") ? "page" : undefined}>Markets</Link>
           <Link href="/portfolio" aria-current={path === "/portfolio" ? "page" : undefined}>Portfolio</Link>
+          <Link href="/positions" aria-current={path === "/positions" ? "page" : undefined}>Positions</Link>
+          <Link href="/activity" aria-current={path === "/activity" ? "page" : undefined}>Activity</Link>
+          <Link href="/profile" aria-current={path === "/profile" || path === "/settings" ? "page" : undefined}>Profile</Link>
           <Link href="/admin" aria-current={path === "/admin" ? "page" : undefined}>Admin</Link>
         </nav>
         <div className="header-actions">

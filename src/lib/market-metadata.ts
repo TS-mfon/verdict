@@ -11,6 +11,11 @@ export type MarketMetadata = {
   slug?: string;
   eventTitle?: string;
   image?: string;
+  category?: string;
+  categoryLabel?: string;
+  eventSlug?: string;
+  yesTokenId?: string;
+  noTokenId?: string;
   endDate?: string;
   active: boolean;
   closed: boolean;

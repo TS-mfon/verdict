@@ -159,6 +159,13 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
     return route.fulfill({ json: newMarket ? { id: "2", relayed } : { error: "Market creation has not reached Stellar." } });
   });
   await page.route("**/api/payout-fee?destination=6", route => route.fulfill({ json: { basisPoints } }));
+  const now = Math.floor(Date.now() / 1_000);
+  const history = [
+    { t: now - 4 * 86_400, yes: 0.44 }, { t: now - 3 * 86_400, yes: 0.46 },
+    { t: now - 2 * 86_400, yes: 0.49 }, { t: now - 86_400, yes: 0.51 }, { t: now - 3_600, yes: 0.53 },
+  ];
+  await page.route("**/api/markets/history?*", route => route.fulfill({ json: { histories: { "1": history }, range: "1W" } }));
+  await page.route("**/api/markets/1/history?*", route => route.fulfill({ json: { points: history, source: "stored", range: "1W" } }));
   await page.route("**/api/withdrawals?*", route => route.fulfill({ json: lastWithdrawalHash ? [{
     id: "transfer", amount: "20000000", destinationDomain: 6, sourceTxHash: lastWithdrawalHash,
     state: delivered ? "MINTED" : "BURNED", destinationTxHash: delivered ? "0x" + "19".repeat(32) : undefined,

@@ -8,8 +8,10 @@ import { canClaim, formatUsdc } from "../lib/amounts.ts";
 import { stellarExplorer } from "../lib/config.ts";
 import { compactUsd, displayTime, priceCents, sourceLabel, type PublicMarket } from "../lib/public.ts";
 import { emptyPosition, i128, readMarket, readPosition, stellarAddress, u64, variant, type ChainMarket, type MarketPosition, type Side } from "../lib/stellar.ts";
-import { marketFigures, parseTradeInput, quoteTrade, type TradeAction } from "../lib/trading.ts";
+import { meaningfulMarketFigures, parseTradeInput, quoteTrade, type TradeAction } from "../lib/trading.ts";
+import { recordTradeCost } from "../lib/position-cost.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
+import { MarketChart } from "./charts.tsx";
 import { useResource, useSession } from "./shell.tsx";
 
 function useMarketState(id: string) {
@@ -75,7 +77,7 @@ function ObservationChart({ value }: { value: number | undefined }) {
 }
 
 function MarketFigures({ market, chain }: { market: PublicMarket; chain: ChainMarket | null }) {
-  const figures = marketFigures(chain);
+  const figures = meaningfulMarketFigures(chain);
   const trade = market.kind === "Amm";
   const sourceYes = priceCents(market.metadata?.yesPrice);
   const sourceNo = priceCents(market.metadata?.noPrice);
@@ -172,6 +174,8 @@ function Ticket({ initialSide, market, chain, position }: {
       const args = [stellarAddress(owner), u64(market.id), variant(side), i128(input)];
       if (trade) await transact(action.toLowerCase(), selling ? "Sale" : "Purchase", ...args, i128(review.minimum));
       else await transact("stake", "Prediction", ...args);
+      if (trade) recordTradeCost(owner, market.id, side, action, selling ? 0n : review.pay, selling ? input : review.shares);
+      else recordTradeCost(owner, market.id, side, "Buy", review.pay, input);
       setAmount("");
       setReview(undefined);
     } catch (error) { reportError(error, "We could not complete this order."); }
@@ -236,7 +240,12 @@ export function MarketDetail({ id, initialSide }: { id: string; initialSide: Sid
   const live = useMarketState(id);
   const chain = live.chain && market && live.chain.termsHash === market.termsHash && live.chain.kind === market.kind &&
     live.chain.closesAt === market.closesAt && live.chain.resolveBy === market.resolveBy ? live.chain : null;
-  const figures = marketFigures(chain);
+  const sourceYes = priceCents(market?.metadata?.yesPrice);
+  const sourceNo = priceCents(market?.metadata?.noPrice);
+  const onChainFigures = meaningfulMarketFigures(chain);
+  const figures = onChainFigures
+    ?? (sourceYes === undefined ? null : { yes: sourceYes, no: sourceNo ?? 100 - sourceYes });
+  const sourceBacked = !onChainFigures && sourceYes !== undefined;
   const settled = !!(chain?.outcome ?? market?.outcome);
   const closed = !!market && (settled || Date.now() >= market.closesAt * 1000);
   async function share() {
@@ -269,8 +278,8 @@ export function MarketDetail({ id, initialSide }: { id: string; initialSide: Sid
           {compactUsd(market.metadata?.liquidity) && <span>{compactUsd(market.metadata?.liquidity)} liquidity</span>}
           {priceCents(market.metadata?.yesPrice) !== undefined && <span>Polymarket Yes {priceCents(market.metadata?.yesPrice)}¢</span>}</div></div>
         {figures && <div className="detail-probability" aria-label={"Yes probability " + figures.yes + (market.kind === "Amm" ? " cents" : " percent")}>
-          <span>{market.kind === "Amm" ? "YES PRICE" : "YES SHARE"}</span>
-          <strong>{figures.yes}<small>{market.kind === "Amm" ? "¢" : "%"}</small></strong>
+          <span>{market.kind === "Amm" ? "YES PRICE" : sourceBacked ? "YES ODDS" : "YES SHARE"}</span>
+          <strong>{figures.yes}<small>{market.kind === "Amm" || sourceBacked ? "¢" : "%"}</small></strong>
           <div className="detail-side-links"><Link href={"?side=yes#order"}>Yes</Link><Link href={"?side=no#order"}>No</Link></div>
         </div>}
       </div>
@@ -280,6 +289,7 @@ export function MarketDetail({ id, initialSide }: { id: string; initialSide: Sid
         <span>{market.error}</span></div></div>}
       <div className="detail-grid market-detail-grid">
         <MarketFigures key={id} market={market} chain={chain} />
+        <MarketChart marketId={market.id} />
         <Ticket key={config.vault + ":" + id + ":" + initialSide} market={market} chain={chain} position={live.position} initialSide={initialSide} />
         <Rules market={market} chain={chain} />
       </div>

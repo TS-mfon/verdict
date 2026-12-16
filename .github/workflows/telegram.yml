@@ -19,6 +19,7 @@ jobs:
     env:
       APP_ORIGIN: ${{ vars.APP_ORIGIN }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
       TELEGRAM_ALLOWED_CHAT_IDS: ${{ vars.TELEGRAM_ALLOWED_CHAT_IDS }}
       TELEGRAM_OFFSET_PATH: .telegram-state/offset.json
       GITHUB_REPOSITORY: ${{ github.repository }}
@@ -44,9 +45,12 @@ jobs:
           restore-keys: |
             verdict-telegram-
       - run: npm ci
-      - name: Process queued Telegram updates
+      - name: Configure instant webhook and command center
         run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_WEBHOOK_SECRET" ]; then
+            npm run telegram:setup
+          elif [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+            echo "Webhook secret is not configured; running the polling fallback."
             npm run telegram -- --once
           else
             echo "Skipping Telegram poll: TELEGRAM_BOT_TOKEN is not configured."

@@ -42,9 +42,23 @@ The core invariant is simple: **publish the rules first, let the source decide, 
 Discovery follows the useful parts of Polymarket's model without imitating an order book:
 
 - Search, filter, sort, watch, and deep-link into every market.
+- Browse Polymarket-style categories with counts, source artwork, 24-hour volume, and liquidity.
 - Pooled markets show stake share; AMM markets show indicative YES/NO share prices.
+- Fresh pools with dust collateral keep showing the imported source quote instead of a misleading `0¢ / 100¢`.
+- Every market carries a source-linked probability chart with `1H / 1D / 1W / ALL` ranges.
+- A sharp YES move animates the card green; a sell-off shakes it red, with reduced-motion support.
 - A trade ticket shows exact cost, estimated shares, protected minimum, and potential payout before confirmation.
 - Market pages keep the rules, source, timing, on-chain commitment, position, and review receipt together.
+
+### Positions, P&L, and activity
+
+`/positions` is a live book, not a transaction table. Each glossy position card combines the market artwork, current YES/NO quote, share count, mark value, entry cost, P&L, percentage return, status, and a sparkline. A portfolio P&L chart shows the last week of marked value. Cost basis is recorded in the browser when a trade is confirmed; older wallet activity still shows its mark value with a clear "cost basis starts with your next trade" state.
+
+`/activity` separates CCTP withdrawal tracking from the local trade-entry ledger. Withdrawal rows show the burn receipt and, when delivered, the destination mint receipt.
+
+### Profile, settings, and discovery
+
+`/profile` is a public trader page with an avatar, display name, username, bio, position preview, categories, Telegram status, and suggestions chosen from held/watchlisted categories. `/settings` edits the profile, resizes a PNG/JPEG/WebP avatar in-browser until it is under 1 MB, and creates a one-time Telegram link. The form is protected against a late profile fetch overwriting unsaved edits.
 
 ### Deposit once, receive your own address
 
@@ -125,6 +139,8 @@ Vercel functions and GitHub Actions do not share a filesystem. Hosted runtimes t
 - Stellar event cursor and replay protection;
 - market settlement progress and signed transaction recovery;
 - owner-scoped withdrawal history;
+- market price snapshots for source-linked charts;
+- public profiles, unique usernames, avatars, and one-time Telegram link codes;
 - a single worker lease implemented with an atomic upsert.
 
 Local development and the test suite still use SQLite (`APP_DB_PATH=:memory:` or a temporary file). `APP_DB_PATH` deliberately takes precedence locally; hosted deployments set `DATABASE_URL` and must not set `APP_DB_PATH`.
@@ -152,7 +168,7 @@ The API and worker share terms through Postgres. When a curator stages or confir
 
 [`market-sync.yml`](.github/workflows/market-sync.yml) runs at minute 17 of every hour. It reads live, open binary markets from Polymarket Gamma, creates a Stellar market for each unseen source event through the configured curator, and refreshes mutable display metadata (image, 24-hour volume, liquidity, and YES/NO quotes) without rewriting the committed question or rules. The curator can also queue the same sync from `/admin`.
 
-The sync is idempotent by `(source, source_id)`: a retry updates metadata and never creates a duplicate market. If a creation fails, the remaining markets still refresh and the failure is returned in the bounded sync summary.
+The sync is idempotent by `(source, source_id)`: a retry updates metadata and never creates a duplicate market. Previously polled markets are never deleted when a new batch arrives. If a creation fails, the remaining markets still refresh and the failure is returned in the bounded sync summary. Each refresh also records a YES/NO price snapshot, so charts continue to work when the public source history endpoint is unavailable. Missing Polymarket CLOB token IDs are resolved on demand from the source market.
 
 The app also heals the schedule. When `GET /api/markets` sees a catalog whose newest `syncedAt` is older than 55 minutes, it dispatches the same `market-sync` event after the response. The worker exits early when another run already refreshed the catalog, so duplicate dispatches are cheap. A build-time snapshot (`src/data/catalog-snapshot.json`) is served for at most the first few seconds of a cold Neon start, then replaced by the live journal on the next request. Returning browsers also paint their last catalog from local storage while the network refreshes it.
 
@@ -199,10 +215,14 @@ src/app/landing.tsx      Interactive product dive and live market catalog
 src/app/glass-hero.tsx   Smoked-glass market index and settlement explainer
 src/app/market-board.tsx Discovery, filters, search, watchlist
 src/app/market-detail.tsx Rules, quotes, trade/claim ticket
-src/app/portfolio.tsx    Deposit, positions, CCTP withdrawal, activity
+src/app/positions.tsx    Glossy live positions, P&L cards, portfolio chart
+src/app/activity.tsx     Dedicated withdrawal and trade-entry history
+src/app/profile.tsx      Public profile, avatar/settings, Telegram linking
+src/app/charts.tsx       Source-linked price and portfolio value charts
+src/app/portfolio.tsx    Deposit, withdrawal, payment links, position preview
 src/app/admin/page.tsx   Curator imports, staging, creation, resume
-src/lib/                 Stellar, terms, trading, CCTP, passkey, public data
-src/server/              Postgres/SQLite journal, worker, GenLayer, wake dispatch
+src/lib/                 Stellar, terms, trading, categories, profiles, CCTP
+src/server/              Journal, market history, Telegram webhook, worker, GenLayer
 contracts/stellar/       Soroban vault and market accounting (26 tests)
 contracts/genlayer/      GenLayer v0.4 resolver and tests (29 tests)
 scripts/                 Deployment, live checks, Telegram, UI/API agents
@@ -262,7 +282,7 @@ Start from [`.env.example`](.env.example). Never commit `.env.local`, private ke
 | GitHub wake | `GITHUB_REPOSITORY`, `GITHUB_DISPATCH_TOKEN`, `APP_ORIGIN` |
 | Market sync | `POLYMARKET_SYNC_LIMIT`, `POLYMARKET_SYNC_IDS`, `MARKET_SYNC_CREATE` |
 | Test faucet | `STELLAR_TEST_USER_SECRET` (Testnet treasury only) |
-| Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_OFFSET_PATH` |
+| Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_OFFSET_PATH` |
 | Optional passkeys | `NEXT_PUBLIC_SMART_ACCOUNTS` and smart-account verifier values |
 
 Only `NEXT_PUBLIC_*` values are exposed to the browser. Never prefix a private key or server credential with `NEXT_PUBLIC_`.
@@ -293,15 +313,16 @@ npm run journal:checkpoint
 
 `/admin` is the operational surface for the curator wallet. It shows open, reviewing, settled, and exception counts; lists markets with source and review status; and provides one-click `Sync Polymarket now` and `Run settlement` controls. Market creation stages canonical terms before wallet approval, resumes a failed relay without a second signature, and links directly to each created market.
 
-### Telegram bot
+### Telegram bot and command center
 
 ```bash
 npm run telegram -- --once
+npm run telegram:setup
 ```
 
-Commands: `/markets`, `/market <id>`, `/portfolio <G…|C…>`, `/review <id>`, `/wake`.
+Commands: `/start`, `/help`, `/markets`, `/market <id>`, `/portfolio`, `/profile`, `/review <id>`, `/link`, and operator-only `/wake`.
 
-The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). Its token is stored as the `TELEGRAM_BOT_TOKEN` Actions secret, and `/wake` uses the `VERDICT_DISPATCH_TOKEN` alias because GitHub reserves the `GITHUB_` secret prefix. Chats are deny-by-default until their numeric IDs are added to the `TELEGRAM_ALLOWED_CHAT_IDS` repository variable. An unallowlisted `/start` receives the chat ID needed to request access. The workflow polls every five minutes and persists its update offset through Actions cache.
+The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). A Vercel webhook (`POST /api/telegram/webhook`) handles slash commands immediately; the GitHub Actions poller is the fallback when no webhook secret is configured. `telegram:setup` registers the webhook, publishes the slash-command menu users see when they type `/`, and sets the "Open Verdict" mini-app menu button. Private chats can browse and link themselves; group chats remain deny-by-default unless their numeric IDs are added to `TELEGRAM_ALLOWED_CHAT_IDS`. `/wake` remains operator-only. The webhook verifies Telegram's `X-Telegram-Bot-Api-Secret-Token` header in constant time and caps update bodies at 64 KB.
 
 ### Contract deployment
 
@@ -374,10 +395,11 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 
 - Inbound EVM → Stellar CCTP is not implemented.
 - The CCTP destination relayer (`0x5947A1ebAfa05847afC1a5BB73192f041d371D61`) is funded with 0.01 ETH on Base Sepolia and 0.1 ETH on Arbitrum Sepolia; the remaining check is a full claim → withdraw → destination-mint run.
-- Telegram is configured, but the repository variable `TELEGRAM_ALLOWED_CHAT_IDS` must contain at least one numeric chat ID before the bot will answer.
+- Telegram private chats work without an allowlist; group chats must be allowlisted explicitly.
 - The shared Neon credential should be rotated once more and the new URL applied to Vercel and the GitHub `DATABASE_URL` secret together. No secret was committed to Git.
 - The passkey flow needs a hosted acceptance test and an independent review before custody use.
-- The market chart is visit-scoped; there is no server-backed historical volume index yet.
+- Position cost basis is stored per wallet in the current browser. Clearing site storage resets P&L history for older trades; the mark value remains accurate.
+- Polymarket source history is fetched live and backed by hourly snapshots. There is no independent historical volume index yet.
 - StudioNext and Stellar testnet RPCs are intermittently flaky; production clients must retry idempotently.
 
 ## Roadmap
@@ -385,7 +407,8 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 - [ ] Implement and verify inbound CCTP deposits from Base and Arbitrum.
 - [ ] Fund and run the complete live path: verdict → settlement → claim → CCTP mint.
 - [ ] Hosted passkey acceptance test.
-- [ ] Historical prices, volume, and server-backed analytics.
+- [x] Source-linked market charts and hourly price snapshots.
+- [ ] Server-backed cost basis and portfolio analytics across devices.
 - [ ] Independent security audit and incident-response runbook.
 - [ ] Production deployment with real USDC and operational monitoring.
 

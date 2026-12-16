@@ -48,7 +48,7 @@ jobs:
       - run: npm ci
       - name: Refresh live Polymarket markets and metadata
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event.client_payload.force }}" = "true" ]; then
             npm run market:sync
           else
             npm run market:sync -- --if-stale

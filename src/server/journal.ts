@@ -80,6 +80,32 @@ export type PublicMarket = MarketData & Omit<MarketProgress, "attempt" | "resolu
 export type PublicWithdrawal = WithdrawalData & Omit<WithdrawalProgress, "sourceMessage" | "message" | "attestation" | "mint" | "mintHistory" | "scanTo" | "retryAt" | "destinationFinalized">;
 export type Market = MarketData & MarketProgress;
 export type Withdrawal = WithdrawalData & WithdrawalProgress;
+export type MarketPricePoint = {
+  marketId: string;
+  observedAt: number;
+  yes?: number;
+  no?: number;
+  volume?: number;
+  liquidity?: number;
+  source: "polymarket" | "chain";
+};
+export type UserProfile = {
+  owner: string;
+  username?: string;
+  displayName?: string;
+  bio?: string;
+  avatar?: string;
+  telegramChatId?: string;
+  telegramUsername?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+export type ProfilePatch = {
+  username?: string | null;
+  displayName?: string | null;
+  bio?: string | null;
+  avatar?: string | null;
+};
 export type VaultEvent =
   | { kind: "market"; data: MarketData }
   | { kind: "settlement"; data: MarketData; settlement: Settlement }
@@ -129,7 +155,7 @@ export class Journal {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
       `);
-      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0) < 2) {
+      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0) < 3) {
         this.writeTransaction(() => this.db.exec(`
           CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS terms (hash TEXT PRIMARY KEY, canonical TEXT NOT NULL);
@@ -147,7 +173,37 @@ export class Journal {
           UPDATE withdrawals SET id = json_extract(data, '$.owner') || ':' || id WHERE instr(id, ':') = 0;
           CREATE INDEX IF NOT EXISTS withdrawals_owner ON withdrawals (json_extract(data, '$.owner'));
           CREATE INDEX IF NOT EXISTS market_metadata_source ON market_metadata (source, source_id);
-          PRAGMA user_version = 2;
+          CREATE TABLE IF NOT EXISTS market_price_history (
+            market_id TEXT NOT NULL,
+            observed_at INTEGER NOT NULL,
+            yes_price REAL,
+            no_price REAL,
+            volume REAL,
+            liquidity REAL,
+            source TEXT NOT NULL,
+            PRIMARY KEY (market_id, observed_at, source)
+          );
+          CREATE INDEX IF NOT EXISTS market_price_history_market ON market_price_history (market_id, observed_at);
+          CREATE TABLE IF NOT EXISTS profiles (
+            owner TEXT PRIMARY KEY,
+            username TEXT UNIQUE,
+            display_name TEXT,
+            bio TEXT,
+            avatar TEXT,
+            telegram_chat_id TEXT,
+            telegram_username TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS profiles_telegram ON profiles (telegram_chat_id);
+          CREATE TABLE IF NOT EXISTS telegram_links (
+            code TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS telegram_links_owner ON telegram_links (owner);
+          PRAGMA user_version = 3;
         `));
       }
     } catch (error) {
@@ -227,6 +283,98 @@ export class Journal {
   listMarketMetadata(): MarketMetadata[] {
     const rows = this.db.prepare("SELECT data FROM market_metadata ORDER BY synced_at DESC").all() as { data: string }[];
     return rows.map(row => JSON.parse(row.data) as MarketMetadata);
+  }
+
+  recordMarketPrice(point: MarketPricePoint): void {
+    this.db.prepare(`
+      INSERT OR IGNORE INTO market_price_history
+        (market_id, observed_at, yes_price, no_price, volume, liquidity, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(point.marketId, point.observedAt, point.yes ?? null, point.no ?? null,
+      point.volume ?? null, point.liquidity ?? null, point.source);
+  }
+
+  listMarketPrices(marketId: string, since = 0, limit = 1_000): MarketPricePoint[] {
+    const rows = this.db.prepare(`
+      SELECT market_id AS marketId, observed_at AS observedAt, yes_price AS yes, no_price AS no,
+        volume, liquidity, source
+      FROM market_price_history WHERE market_id = ? AND observed_at >= ?
+      ORDER BY observed_at ASC LIMIT ?
+    `).all(marketId, since, Math.min(Math.max(limit, 1), 5_000)) as MarketPricePoint[];
+    return rows;
+  }
+
+  private profileRow(where: string, value: string): UserProfile | undefined {
+    const row = this.db.prepare(`
+      SELECT owner, username, display_name AS displayName, bio, avatar,
+        telegram_chat_id AS telegramChatId, telegram_username AS telegramUsername,
+        created_at AS createdAt, updated_at AS updatedAt
+      FROM profiles WHERE ${where} = ?
+    `).get(value) as UserProfile | undefined;
+    return row;
+  }
+
+  getProfile(owner: string): UserProfile | undefined {
+    return this.profileRow("owner", owner);
+  }
+
+  findProfileByUsername(username: string): UserProfile | undefined {
+    return this.profileRow("username", username);
+  }
+
+  saveProfile(owner: string, patch: ProfilePatch): UserProfile {
+    const now = Math.floor(Date.now() / 1_000);
+    const existing = this.getProfile(owner);
+    const next = {
+      owner,
+      username: patch.username === undefined ? existing?.username : patch.username ?? null,
+      displayName: patch.displayName === undefined ? existing?.displayName : patch.displayName ?? null,
+      bio: patch.bio === undefined ? existing?.bio : patch.bio ?? null,
+      avatar: patch.avatar === undefined ? existing?.avatar : patch.avatar ?? null,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    this.db.prepare(`
+      INSERT INTO profiles (owner, username, display_name, bio, avatar, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(owner) DO UPDATE SET username = excluded.username, display_name = excluded.display_name,
+        bio = excluded.bio, avatar = excluded.avatar, updated_at = excluded.updated_at
+    `).run(owner, next.username ?? null, next.displayName ?? null, next.bio ?? null,
+      next.avatar ?? null, next.createdAt, next.updatedAt);
+    return this.getProfile(owner)!;
+  }
+
+  createTelegramLink(owner: string, code: string, expires: number): void {
+    const now = Math.floor(Date.now() / 1_000);
+    this.writeTransaction(() => {
+      this.saveProfile(owner, {});
+      this.db.prepare("DELETE FROM telegram_links WHERE owner = ? OR expires_at <= ?").run(owner, now);
+      this.db.prepare("INSERT INTO telegram_links (code, owner, expires_at, created_at) VALUES (?, ?, ?, ?)")
+        .run(code, owner, expires, now);
+    });
+  }
+
+  consumeTelegramLink(code: string, chatId: string, username: string | undefined, now = Math.floor(Date.now() / 1_000)): string | undefined {
+    const row = this.db.prepare("SELECT owner FROM telegram_links WHERE code = ? AND expires_at > ?")
+      .get(code, now) as { owner: string } | undefined;
+    if (!row) return undefined;
+    this.writeTransaction(() => {
+      this.db.prepare("UPDATE profiles SET telegram_chat_id = NULL, telegram_username = NULL WHERE telegram_chat_id = ?")
+        .run(chatId);
+      this.db.prepare("UPDATE profiles SET telegram_chat_id = ?, telegram_username = ?, updated_at = ? WHERE owner = ?")
+        .run(chatId, username ?? null, now, row.owner);
+      this.db.prepare("DELETE FROM telegram_links WHERE code = ?").run(code);
+    });
+    return row.owner;
+  }
+
+  clearTelegramLink(owner: string): void {
+    this.db.prepare("UPDATE profiles SET telegram_chat_id = NULL, telegram_username = NULL, updated_at = ? WHERE owner = ?")
+      .run(Math.floor(Date.now() / 1_000), owner);
+  }
+
+  getProfileByTelegram(chatId: string): UserProfile | undefined {
+    return this.profileRow("telegram_chat_id", chatId);
   }
 
   listWithdrawals(): PublicWithdrawal[] {

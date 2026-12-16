@@ -38,7 +38,41 @@ test("add funds with automatic account setup, share a payment link, and place a 
   await expect(page.getByText("Prediction confirmed.", { exact: true })).toBeVisible();
   expect(fixture.sent).toEqual(["register", "deposit", "deposit", "stake"]);
   await page.goto("/portfolio");
-  await expect(page.getByRole("link", { name: /Will Cedar win/ })).toContainText("1 No");
+  await expect(page.getByRole("link", { name: /Will Cedar win/ })).toContainText("1 USDC");
+});
+
+test("positions render a live premium card, P&L, and chart after a trade", async ({ page }) => {
+  const fixture = await connectFixture(page, "Amm");
+  await page.goto("/markets/1?side=yes");
+  await page.getByRole("banner").getByRole("button", { name: "Connect account" }).click();
+  await expect(page.getByText("Account connected.", { exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "Amount in USDC" }).fill("2");
+  await page.getByRole("button", { name: "Review purchase" }).click();
+  await page.getByRole("button", { name: "Confirm purchase" }).click();
+  await expect(page.getByText("Purchase confirmed.", { exact: true })).toBeVisible();
+  expect(fixture.sent).toEqual(["buy"]);
+
+  await page.goto("/positions");
+  await expect(page.getByRole("heading", { name: "Positions", exact: true })).toBeVisible();
+  await expect(page.locator(".position-card")).toHaveCount(1);
+  await expect(page.locator(".position-card")).toContainText("Mark value");
+  await expect(page.locator(".position-card")).toContainText("P&L");
+  await expect(page.locator(".price-chart").first()).toBeVisible();
+
+  await page.goto("/activity");
+  await expect(page.getByRole("heading", { name: "Activity", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Trades" }).click();
+  await expect(page.getByRole("link", { name: /Will Cedar win/ })).toContainText("Yes 2");
+
+  await page.goto("/settings");
+  await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "Username" }).fill("cedar_trader");
+  await page.getByRole("textbox", { name: "Display name" }).fill("Cedar Trader");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await expect(page.getByText("Profile saved.", { exact: true })).toBeVisible();
+  await page.goto("/profile");
+  await expect(page.getByRole("heading", { name: "Cedar Trader" })).toBeVisible();
+  await expect(page.getByText(/@cedar_trader/).first()).toBeVisible();
 });
 
 test("preview an AMM purchase before connecting, decline and retry approval, sell and collect", async ({ page }) => {
@@ -81,6 +115,7 @@ test("withdraw to a linked Base wallet with an automatic fee and follow delivery
   await expect(page.getByText("1.9998 USDC", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Confirm withdrawal" }).click();
   await expect(page.getByText("Withdrawal request confirmed.", { exact: true })).toBeVisible();
+  await page.goto("/activity");
   await expect(page.getByText("Sent from Stellar", { exact: true })).toBeVisible();
   fixture.deliver();
   await expect(page.getByText("Delivered", { exact: true })).toBeVisible({ timeout: 12_000 });

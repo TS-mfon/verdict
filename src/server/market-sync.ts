@@ -102,6 +102,19 @@ export async function syncPolymarketMarkets(
     const metadata: MarketMetadata = { ...snapshot.metadata, marketId, syncedAt: syncAt };
     try {
       await journal.upsertMarketMetadata(metadata);
+      const yes = Number(metadata.yesPrice);
+      const no = Number(metadata.noPrice);
+      if (Number.isFinite(yes) && yes >= 0 && yes <= 1) {
+        await journal.recordMarketPrice({
+          marketId,
+          observedAt: syncAt,
+          yes,
+          no: Number.isFinite(no) ? no : 1 - yes,
+          volume: Number.isFinite(Number(metadata.volume)) ? Number(metadata.volume) : undefined,
+          liquidity: Number.isFinite(Number(metadata.liquidity)) ? Number(metadata.liquidity) : undefined,
+          source: "polymarket",
+        }).catch(() => undefined);
+      }
       summary.updated += 1;
       summary.markets.push({ sourceId: snapshot.id, marketId, created });
     } catch (error) {

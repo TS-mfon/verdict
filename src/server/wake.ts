@@ -17,6 +17,7 @@ export type MarketSyncDispatch = {
   repository: string;
   token: string;
   limit?: number;
+  force?: boolean;
   fetchImpl?: typeof fetch;
 };
 
@@ -63,7 +64,7 @@ export async function dispatchWorkerTerms({ repository: repo, token, termsHash, 
   return dispatch(repo, token, "market-terms", { termsHash, terms }, fetchImpl);
 }
 
-export async function dispatchMarketSync({ repository: repo, token, limit, fetchImpl = fetch }: MarketSyncDispatch): Promise<WakeResult> {
+export async function dispatchMarketSync({ repository: repo, token, limit, force, fetchImpl = fetch }: MarketSyncDispatch): Promise<WakeResult> {
   const bounded = typeof limit === "number" && Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 40) : undefined;
-  return dispatch(repo, token, "market-sync", bounded ? { limit: bounded } : {}, fetchImpl);
+  return dispatch(repo, token, "market-sync", { ...(bounded ? { limit: bounded } : {}), ...(force ? { force: true } : {}) }, fetchImpl);
 }

@@ -13,11 +13,13 @@ export async function POST(request: Request) {
   const key = (request.headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim() || "anonymous").slice(0, 128);
   let owner = "";
   let limit: number | undefined;
+  let force = false;
   try {
     const text = await readBoundedText(request.body, MAX_BODY_BYTES, AbortSignal.any([request.signal, AbortSignal.timeout(4_000)]));
-    const body = text ? JSON.parse(text) as { owner?: unknown; limit?: unknown } : {};
+    const body = text ? JSON.parse(text) as { owner?: unknown; limit?: unknown; force?: unknown } : {};
     owner = typeof body.owner === "string" ? body.owner.trim() : "";
     if (typeof body.limit === "number" && Number.isInteger(body.limit)) limit = body.limit;
+    force = body.force === true;
   } catch (error) {
     return error instanceof BodyTooLarge
       ? Response.json({ queued: false, error: "The sync request is too large." }, { status: 413 })
@@ -37,6 +39,7 @@ export async function POST(request: Request) {
     repository: process.env.GITHUB_REPOSITORY ?? "",
     token: process.env.GITHUB_DISPATCH_TOKEN ?? "",
     limit,
+    force,
   }).catch(() => ({ dispatched: false as const, reason: "dispatch-failed" }));
   if (!result.dispatched) {
     wakeLimiter.release("market-sync:" + key);

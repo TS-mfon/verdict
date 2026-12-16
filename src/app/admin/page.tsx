@@ -84,7 +84,7 @@ export default function Admin() {
     try {
       const result = await getJson<{ queued: boolean; scheduled?: boolean; reason?: string }>("/api/market-sync", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ owner, limit: 12 }),
+        body: JSON.stringify({ owner, limit: 12, force: true }),
       });
       publishNotice({ message: result.queued
         ? "Polymarket sync queued. New markets will appear after the worker finishes."

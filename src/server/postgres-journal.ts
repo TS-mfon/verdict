@@ -10,9 +10,12 @@ import {
   type Cursor,
   type Market,
   type MarketData,
+  type MarketPricePoint,
   type MarketProgress,
+  type ProfilePatch,
   type PublicMarket,
   type PublicWithdrawal,
+  type UserProfile,
   type VaultEvent,
   type Withdrawal,
   type WithdrawalData,
@@ -62,6 +65,36 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS withdrawals_owner ON withdrawals ((data->>'owner'));
   CREATE INDEX IF NOT EXISTS market_metadata_source ON market_metadata (source, source_id);
+  CREATE TABLE IF NOT EXISTS market_price_history (
+    market_id TEXT NOT NULL,
+    observed_at BIGINT NOT NULL,
+    yes_price DOUBLE PRECISION,
+    no_price DOUBLE PRECISION,
+    volume DOUBLE PRECISION,
+    liquidity DOUBLE PRECISION,
+    source TEXT NOT NULL,
+    PRIMARY KEY (market_id, observed_at, source)
+  );
+  CREATE INDEX IF NOT EXISTS market_price_history_market ON market_price_history (market_id, observed_at);
+  CREATE TABLE IF NOT EXISTS profiles (
+    owner TEXT PRIMARY KEY,
+    username TEXT UNIQUE,
+    display_name TEXT,
+    bio TEXT,
+    avatar TEXT,
+    telegram_chat_id TEXT,
+    telegram_username TEXT,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS profiles_telegram ON profiles (telegram_chat_id);
+  CREATE TABLE IF NOT EXISTS telegram_links (
+    code TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS telegram_links_owner ON telegram_links (owner);
 `;
 
 function publicWithdrawal(withdrawal: Withdrawal): PublicWithdrawal {
@@ -247,6 +280,118 @@ export class PostgresJournal implements JournalStore {
   async listMarketMetadata() {
     const rows = await this.query<Row>("SELECT data FROM market_metadata ORDER BY synced_at DESC");
     return rows.rows.map(row => object<MarketMetadata>(row.data));
+  }
+
+  async recordMarketPrice(point: MarketPricePoint) {
+    await this.query(`
+      INSERT INTO market_price_history
+        (market_id, observed_at, yes_price, no_price, volume, liquidity, source)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (market_id, observed_at, source) DO NOTHING
+    `, [point.marketId, point.observedAt, point.yes ?? null, point.no ?? null,
+      point.volume ?? null, point.liquidity ?? null, point.source]);
+  }
+
+  async listMarketPrices(marketId: string, since = 0, limit = 1_000) {
+    const rows = await this.query<Row>(`
+      SELECT market_id AS "marketId", observed_at::double precision AS "observedAt", yes_price AS yes, no_price AS no,
+        volume, liquidity, source
+      FROM market_price_history WHERE market_id = $1 AND observed_at >= $2
+      ORDER BY observed_at ASC LIMIT $3
+    `, [marketId, since, Math.min(Math.max(limit, 1), 5_000)]);
+    return rows.rows.map(row => ({ ...row, observedAt: Number((row as Row & { observedAt?: unknown }).observedAt) })) as MarketPricePoint[];
+  }
+
+  async getProfile(owner: string) {
+    const rows = await this.query<UserProfile>(`
+      SELECT owner, username, display_name AS "displayName", bio, avatar,
+        telegram_chat_id AS "telegramChatId", telegram_username AS "telegramUsername",
+        created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+      FROM profiles WHERE owner = $1
+    `, [owner]);
+    return rows.rows[0];
+  }
+
+  async findProfileByUsername(username: string) {
+    const rows = await this.query<UserProfile>(`
+      SELECT owner, username, display_name AS "displayName", bio, avatar,
+        telegram_chat_id AS "telegramChatId", telegram_username AS "telegramUsername",
+        created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+      FROM profiles WHERE username = $1
+    `, [username]);
+    return rows.rows[0];
+  }
+
+  async saveProfile(owner: string, patch: ProfilePatch) {
+    const now = Math.floor(Date.now() / 1_000);
+    return this.transaction(async (client) => {
+      const current = await client.query<UserProfile>(`
+        SELECT owner, username, display_name AS "displayName", bio, avatar,
+          telegram_chat_id AS "telegramChatId", telegram_username AS "telegramUsername",
+          created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+        FROM profiles WHERE owner = $1 FOR UPDATE
+      `, [owner]);
+      const existing = current.rows[0];
+      const next = {
+        username: patch.username === undefined ? existing?.username : patch.username,
+        displayName: patch.displayName === undefined ? existing?.displayName : patch.displayName,
+        bio: patch.bio === undefined ? existing?.bio : patch.bio,
+        avatar: patch.avatar === undefined ? existing?.avatar : patch.avatar,
+      };
+      const result = await client.query<UserProfile>(`
+        INSERT INTO profiles (owner, username, display_name, bio, avatar, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (owner) DO UPDATE SET username = EXCLUDED.username, display_name = EXCLUDED.display_name,
+          bio = EXCLUDED.bio, avatar = EXCLUDED.avatar, updated_at = EXCLUDED.updated_at
+        RETURNING owner, username, display_name AS "displayName", bio, avatar,
+          telegram_chat_id AS "telegramChatId", telegram_username AS "telegramUsername",
+          created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+      `, [owner, next.username ?? null, next.displayName ?? null, next.bio ?? null, next.avatar ?? null,
+        existing?.createdAt ?? now, now]);
+      return result.rows[0]!;
+    });
+  }
+
+  async createTelegramLink(owner: string, code: string, expires: number) {
+    const now = Math.floor(Date.now() / 1_000);
+    await this.transaction(async (client) => {
+      await client.query(`
+        INSERT INTO profiles (owner, created_at, updated_at) VALUES ($1, $2, $2)
+        ON CONFLICT (owner) DO NOTHING
+      `, [owner, now]);
+      await client.query("DELETE FROM telegram_links WHERE owner = $1 OR expires_at <= $2", [owner, now]);
+      await client.query("INSERT INTO telegram_links (code, owner, expires_at, created_at) VALUES ($1, $2, $3, $4)",
+        [code, owner, expires, now]);
+    });
+  }
+
+  async consumeTelegramLink(code: string, chatId: string, username: string | undefined, now = Math.floor(Date.now() / 1_000)) {
+    return this.transaction(async (client) => {
+      const link = await client.query<{ owner: string }>(
+        "SELECT owner FROM telegram_links WHERE code = $1 AND expires_at > $2 FOR UPDATE", [code, now]);
+      const owner = link.rows[0]?.owner;
+      if (!owner) return undefined;
+      await client.query("UPDATE profiles SET telegram_chat_id = NULL, telegram_username = NULL WHERE telegram_chat_id = $1", [chatId]);
+      await client.query("UPDATE profiles SET telegram_chat_id = $1, telegram_username = $2, updated_at = $3 WHERE owner = $4",
+        [chatId, username ?? null, now, owner]);
+      await client.query("DELETE FROM telegram_links WHERE code = $1", [code]);
+      return owner;
+    });
+  }
+
+  async clearTelegramLink(owner: string) {
+    await this.query("UPDATE profiles SET telegram_chat_id = NULL, telegram_username = NULL, updated_at = $1 WHERE owner = $2",
+      [Math.floor(Date.now() / 1_000), owner]);
+  }
+
+  async getProfileByTelegram(chatId: string) {
+    const rows = await this.query<UserProfile>(`
+      SELECT owner, username, display_name AS "displayName", bio, avatar,
+        telegram_chat_id AS "telegramChatId", telegram_username AS "telegramUsername",
+        created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+      FROM profiles WHERE telegram_chat_id = $1
+    `, [chatId]);
+    return rows.rows[0];
   }
 
   async listWithdrawals() {
