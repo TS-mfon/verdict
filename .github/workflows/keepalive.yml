@@ -52,7 +52,7 @@ jobs:
               "$APP_ORIGIN/api/markets"
             elapsed=$(( $(date +%s) - start ))
             source=$(grep -i '^x-verdict-catalog:' /tmp/verdict-headers.txt | tr -d '\r' | awk '{print $2}' || true)
-            node -e 'const rows = require("/tmp/verdict-markets.json"); if (!Array.isArray(rows)) process.exit(1); console.log(`Catalog warm: ${rows.length} markets in '"$elapsed"'s (source=${source || "unknown"}).`);'
+            node -e 'const rows = require("/tmp/verdict-markets.json"); if (!Array.isArray(rows)) process.exit(1); console.log(`Catalog warm: ${rows.length} markets in ${process.argv[1]}s (source=${process.argv[2] || "unknown"}).`);' "$elapsed" "$source"
             if [ "$source" != "snapshot" ]; then
               exit 0
             fi
