@@ -301,7 +301,7 @@ npm run telegram -- --once
 
 Commands: `/markets`, `/market <id>`, `/portfolio <G…|C…>`, `/review <id>`, `/wake`.
 
-Chats are deny-by-default until their numeric IDs are added to `TELEGRAM_ALLOWED_CHAT_IDS`. The bot workflow polls every five minutes and persists its update offset through Actions cache.
+The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). Its token is stored as the `TELEGRAM_BOT_TOKEN` Actions secret, and `/wake` uses the `VERDICT_DISPATCH_TOKEN` alias because GitHub reserves the `GITHUB_` secret prefix. Chats are deny-by-default until their numeric IDs are added to the `TELEGRAM_ALLOWED_CHAT_IDS` repository variable. An unallowlisted `/start` receives the chat ID needed to request access. The workflow polls every five minutes and persists its update offset through Actions cache.
 
 ### Contract deployment
 
@@ -373,9 +373,8 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 ## Known limitations
 
 - Inbound EVM → Stellar CCTP is not implemented.
-- The CCTP destination relayer still needs gas on Base Sepolia and Arbitrum Sepolia.
-- The Base Sepolia relayer (`0x5947A1ebAfa05847afC1a5BB73192f041d371D61`) currently has a zero ETH balance; fund it before live destination mints.
-- Telegram requires a bot token and an explicit chat allowlist. The workflow deliberately skips polling when `TELEGRAM_BOT_TOKEN` is absent.
+- The CCTP destination relayer (`0x5947A1ebAfa05847afC1a5BB73192f041d371D61`) is funded with 0.01 ETH on Base Sepolia and 0.1 ETH on Arbitrum Sepolia; the remaining check is a full claim → withdraw → destination-mint run.
+- Telegram is configured, but the repository variable `TELEGRAM_ALLOWED_CHAT_IDS` must contain at least one numeric chat ID before the bot will answer.
 - The shared Neon credential should be rotated once more and the new URL applied to Vercel and the GitHub `DATABASE_URL` secret together. No secret was committed to Git.
 - The passkey flow needs a hosted acceptance test and an independent review before custody use.
 - The market chart is visit-scoped; there is no server-backed historical volume index yet.
