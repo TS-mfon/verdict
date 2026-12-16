@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { connectFixture } from "./testnet-fixture.ts";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/config", route => route.fulfill({ json: {
@@ -26,6 +27,15 @@ test("the landing responds to pause, keyboard steering, and chapter links", asyn
   await page.getByRole("button", { name: "Chapter 04 / Route" }).click();
   await expect(page.locator(".chapter-label")).toHaveText("04 / Route");
   await expect(page.locator(".chapter-label")).toHaveAttribute("aria-live", "polite");
+});
+
+test("connecting from the landing sends a trader straight to the market index", async ({ page }) => {
+  await connectFixture(page, "Amm");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page).toHaveURL(/\/markets$/);
+  await expect(page.getByRole("heading", { name: "Prediction markets" })).toBeVisible();
+  await expect(page.getByText("Account connected.", { exact: true })).toBeVisible();
 });
 
 test("reduced motion disables the drift but keeps manual movement available", async ({ page }) => {

@@ -2,8 +2,12 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  fullyParallel: true,
-  workers: 2,
+  // The landing renders a WebGL dive and several specs compile dynamic routes
+  // on first hit. Serial execution keeps the dev server responsive on CI-sized
+  // machines; the suite is a release gate, not a throughput benchmark.
+  fullyParallel: false,
+  workers: 1,
+  expect: { timeout: 10_000 },
   use: { baseURL: "http://127.0.0.1:3121", trace: "retain-on-failure" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
