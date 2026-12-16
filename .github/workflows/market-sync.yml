@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - "src/lib/imports.ts"
+      - "src/lib/categories.ts"
       - "src/lib/terms.ts"
       - "src/server/market-sync.ts"
       - "src/server/market-creation.ts"

@@ -2,10 +2,11 @@ export const MARKET_CATEGORIES = [
   {
     slug: "sports",
     label: "Sports",
-    keywords: ["nba", "nfl", "mlb", "nhl", "mls", "ucl", "premier league", "la liga", "serie a", "bundesliga", "vs.",
-      " vs ", "game", "match", "championship", "champions", "finals", "final", "super bowl", "world cup", "olympics",
+    keywords: ["nba", "nfl", "mlb", "nhl", "mls", "ucl", "premier league", "la liga", "serie a", "bundesliga", "vs",
+      "game", "match", "championship", "champions", "finals", "final", "super bowl", "world cup", "olympics",
       "tennis", "grand slam", "f1", "formula 1", "ufc", "boxing", "cricket", "football", "soccer", "basketball",
-      "baseball", "hockey", "playoffs", "league", "tournament", "open", "masters", "trail blazers", "nuggets", "bulls"],
+      "baseball", "hockey", "playoffs", "league", "tournament", "us open", "wimbledon", "pga", "golf", "masters",
+      "trail blazers", "nuggets", "bulls"],
   },
   {
     slug: "crypto",
@@ -62,22 +63,47 @@ type CategoryInput = {
   tags?: string[];
 };
 
+function normalize(value: string) {
+  return value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+function padded(values: Array<string | undefined>) {
+  const text = values
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .map(normalize)
+    .filter(Boolean)
+    .join(" ");
+  return text ? ` ${text} ` : "";
+}
+
+function fromText(text: string) {
+  if (!text) return undefined;
+  for (const category of MARKET_CATEGORIES) {
+    if (category.keywords.some(keyword => {
+      const normalized = normalize(keyword);
+      return normalized.length > 0 && text.includes(` ${normalized} `);
+    })) return { slug: category.slug, label: category.label };
+  }
+  return undefined;
+}
+
 /**
  * Polymarket's list endpoint does not always include a category. Classify from
  * the same public fields users see so imported markets are stable across
  * syncs, including older rows that predate stored categories.
  */
 export function categorizeMarket(input: CategoryInput): { slug: MarketCategory; label: string } {
-  const haystack = [input.question, input.eventTitle, input.slug, input.description, ...(input.tags ?? [])]
-    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
-    .join(" \n ")
-    .toLocaleLowerCase();
-  const padded = ` ${haystack.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ")} `;
-  for (const category of MARKET_CATEGORIES) {
-    if (category.keywords.some(keyword => padded.includes(` ${keyword.trim()} `))) {
-      return { slug: category.slug, label: category.label };
-    }
+  for (const tag of input.tags ?? []) {
+    const exact = normalize(tag);
+    const category = MARKET_CATEGORIES.find(item => item.slug === exact || normalize(item.label) === exact);
+    if (category) return { slug: category.slug, label: category.label };
   }
+  const primary = fromText(padded([input.question, input.eventTitle]));
+  if (primary) return primary;
+  const structured = fromText(padded([input.slug, ...(input.tags ?? [])]));
+  if (structured) return structured;
+  const description = fromText(padded([input.description]));
+  if (description) return description;
   return { slug: "other", label: "Other" };
 }
 

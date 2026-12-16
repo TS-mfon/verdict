@@ -437,6 +437,8 @@ async function scenarioPortfolio(browser: Browser) {
     await page.getByRole("button", { name: "Confirm withdrawal" }).click();
     await visible(page.getByRole("status").filter({ hasText: "Withdrawal request confirmed." }));
     if (!fixture.sent.includes("withdraw_cctp")) throw new Error("The CCTP withdrawal never reached the fixture wallet.");
+    await go(page, "/activity");
+    await visible(page.getByText("Sent from Stellar", { exact: true }));
     fixture.deliver();
     await visible(page.getByText("Delivered", { exact: true }), 12_000);
     await page.getByText("Receipts", { exact: true }).click();
