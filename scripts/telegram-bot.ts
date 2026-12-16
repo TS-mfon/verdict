@@ -198,9 +198,19 @@ export async function runTelegramBot({ once = true } = {}) {
     for (const update of updates) {
       offset = Math.max(offset, update.update_id + 1);
       const message = update.message;
-      if (!message?.text || !telegramChatAllowed(message.chat.id)) continue;
+      if (!message?.text) continue;
       const command = parseTelegramCommand(message.text);
       if (!command) continue;
+      if (!telegramChatAllowed(message.chat.id)) {
+        if (command.name === "start") {
+          await telegram("sendMessage", {
+            chat_id: message.chat.id,
+            text: `Verdict is in private beta. Your chat ID is <code>${message.chat.id}</code>. Ask the operator to allowlist it, then send /start again.`,
+            parse_mode: "HTML",
+          }).catch(() => {});
+        }
+        continue;
+      }
       try {
         const response = await reply(command, update);
         if (!response) continue;
