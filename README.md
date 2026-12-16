@@ -156,6 +156,8 @@ The sync is idempotent by `(source, source_id)`: a retry updates metadata and ne
 
 The app also heals the schedule. When `GET /api/markets` sees a catalog whose newest `syncedAt` is older than 55 minutes, it dispatches the same `market-sync` event after the response. The worker exits early when another run already refreshed the catalog, so duplicate dispatches are cheap. A build-time snapshot (`src/data/catalog-snapshot.json`) is served for at most the first few seconds of a cold Neon start, then replaced by the live journal on the next request. Returning browsers also paint their last catalog from local storage while the network refreshes it.
 
+Refresh the bootstrap snapshot during release preparation with `npm run market:snapshot`; it refuses to write an empty catalog.
+
 ## Live testnet deployments
 
 | Component | Network | Address / identifier |
