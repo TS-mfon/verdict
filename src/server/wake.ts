@@ -21,6 +21,13 @@ export type MarketSyncDispatch = {
   fetchImpl?: typeof fetch;
 };
 
+export type TelegramWakeDispatch = {
+  repository: string;
+  token: string;
+  updateId?: number;
+  fetchImpl?: typeof fetch;
+};
+
 export type WakeResult = { dispatched: true; status: number } | { dispatched: false; reason: string };
 
 function repository(value: string) {
@@ -67,4 +74,12 @@ export async function dispatchWorkerTerms({ repository: repo, token, termsHash, 
 export async function dispatchMarketSync({ repository: repo, token, limit, force, fetchImpl = fetch }: MarketSyncDispatch): Promise<WakeResult> {
   const bounded = typeof limit === "number" && Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 40) : undefined;
   return dispatch(repo, token, "market-sync", { ...(bounded ? { limit: bounded } : {}), ...(force ? { force: true } : {}) }, fetchImpl);
+}
+
+export async function dispatchTelegramWake({ repository: repo, token, updateId, fetchImpl = fetch }: TelegramWakeDispatch): Promise<WakeResult> {
+  const bounded = typeof updateId === "number" && Number.isSafeInteger(updateId) && updateId >= 0 ? updateId : undefined;
+  return dispatch(repo, token, "telegram-wake", {
+    reason: "telegram-message",
+    ...(bounded === undefined ? {} : { updateId: bounded }),
+  }, fetchImpl);
 }

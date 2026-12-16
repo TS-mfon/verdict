@@ -141,6 +141,7 @@ Vercel functions and GitHub Actions do not share a filesystem. Hosted runtimes t
 - owner-scoped withdrawal history;
 - market price snapshots for source-linked charts;
 - public profiles, unique usernames, avatars, and one-time Telegram link codes;
+- a durable Telegram update outbox with atomic claims, leases, and retry backoff;
 - a single worker lease implemented with an atomic upsert.
 
 Local development and the test suite still use SQLite (`APP_DB_PATH=:memory:` or a temporary file). `APP_DB_PATH` deliberately takes precedence locally; hosted deployments set `DATABASE_URL` and must not set `APP_DB_PATH`.
@@ -317,12 +318,15 @@ npm run journal:checkpoint
 
 ```bash
 npm run telegram -- --once
+npm run telegram -- --drain
 npm run telegram:setup
 ```
 
 Commands: `/start`, `/help`, `/markets`, `/market <id>`, `/portfolio`, `/profile`, `/review <id>`, `/link`, and operator-only `/wake`.
 
-The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). A Vercel webhook (`POST /api/telegram/webhook`) handles slash commands immediately; the GitHub Actions poller is the fallback when no webhook secret is configured. `telegram:setup` registers the webhook, publishes the slash-command menu users see when they type `/`, and sets the "Open Verdict" mini-app menu button. Private chats can browse and link themselves; group chats remain deny-by-default unless their numeric IDs are added to `TELEGRAM_ALLOWED_CHAT_IDS`. `/wake` remains operator-only. The webhook verifies Telegram's `X-Telegram-Bot-Api-Secret-Token` header in constant time and caps update bodies at 64 KB.
+The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). `telegram:setup` registers the webhook, publishes the slash-command menu users see when they type `/`, and sets the "Open Verdict" mini-app menu button. Private chats can browse and link themselves; group chats remain deny-by-default unless their numeric IDs are added to `TELEGRAM_ALLOWED_CHAT_IDS`. `/wake` remains operator-only. The webhook verifies Telegram's `X-Telegram-Bot-Api-Secret-Token` header in constant time and caps update bodies at 64 KB.
+
+Every Telegram message is first written to the shared `telegram_updates` outbox. A newly queued update dispatches a `telegram-wake` repository event to GitHub Actions and is then claimed atomically by the Vercel webhook for an immediate reply. The webhook's claimed reply means normal chat stays fast; if the webhook cold-starts, times out, or cannot deliver, the woken Actions job runs `npm run telegram -- --drain`, claims the pending row with `FOR UPDATE SKIP LOCKED` (SQLite uses an immediate transaction), and replies exactly once. Claims expire after 60 seconds, so a crashed worker is recovered automatically; failed deliveries back off and stop after six attempts. Duplicate Telegram deliveries are idempotent and never send a second reply. The Actions polling fallback remains available when no webhook secret is configured.
 
 ### Contract deployment
 

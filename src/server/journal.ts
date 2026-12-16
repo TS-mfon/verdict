@@ -111,9 +111,29 @@ export type VaultEvent =
   | { kind: "settlement"; data: MarketData; settlement: Settlement }
   | { kind: "withdrawal"; data: WithdrawalData };
 
+export type TelegramEnqueueState = "queued" | "processing" | "done" | "failed";
+export type TelegramOutboxItem = {
+  updateId: number;
+  payload: string;
+  attempts: number;
+  claimToken: string;
+  availableAt: number;
+  receivedAt: number;
+};
+
 type Table = "markets" | "withdrawals";
 type WorkRow = { data: string; progress: string };
 type Deployment = { vault: string; resolver?: string };
+type TelegramOutboxRow = {
+  update_id: number;
+  payload: string;
+  status: TelegramEnqueueState | "pending";
+  attempts: number;
+  available_at: number;
+  lease_until: number;
+  received_at: number;
+  claim_token?: string | null;
+};
 
 export class JournalDeploymentMismatch extends Error {
   constructor() { super("The journal belongs to another deployment"); }
@@ -155,7 +175,8 @@ export class Journal {
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
       `);
-      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0) < 3) {
+      const version = Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+      if (version < 3) {
         this.writeTransaction(() => this.db.exec(`
           CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS terms (hash TEXT PRIMARY KEY, canonical TEXT NOT NULL);
@@ -204,6 +225,24 @@ export class Journal {
           );
           CREATE INDEX IF NOT EXISTS telegram_links_owner ON telegram_links (owner);
           PRAGMA user_version = 3;
+        `));
+      }
+      if (version < 4) {
+        this.writeTransaction(() => this.db.exec(`
+          CREATE TABLE IF NOT EXISTS telegram_updates (
+            update_id INTEGER PRIMARY KEY,
+            payload TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+            attempts INTEGER NOT NULL DEFAULT 0,
+            available_at INTEGER NOT NULL,
+            lease_until INTEGER NOT NULL DEFAULT 0,
+            claim_token TEXT,
+            received_at INTEGER NOT NULL,
+            completed_at INTEGER,
+            last_error TEXT
+          );
+          CREATE INDEX IF NOT EXISTS telegram_updates_due ON telegram_updates (status, available_at);
+          PRAGMA user_version = 4;
         `));
       }
     } catch (error) {
@@ -375,6 +414,96 @@ export class Journal {
 
   getProfileByTelegram(chatId: string): UserProfile | undefined {
     return this.profileRow("telegram_chat_id", chatId);
+  }
+
+  enqueueTelegramUpdate(updateId: number, payload: string, now = Date.now()): TelegramEnqueueState {
+    if (!Number.isSafeInteger(updateId) || updateId < 0) throw new Error("A Telegram update needs a safe numeric id");
+    this.db.prepare(`
+      INSERT OR IGNORE INTO telegram_updates
+        (update_id, payload, status, attempts, available_at, lease_until, received_at)
+      VALUES (?, ?, 'pending', 0, ?, 0, ?)
+    `).run(updateId, payload, now, now);
+    const row = this.db.prepare("SELECT status, lease_until AS leaseUntil FROM telegram_updates WHERE update_id = ?")
+      .get(updateId) as { status: TelegramEnqueueState | "pending"; leaseUntil: number };
+    if (row.status === "done") return "done";
+    if (row.status === "failed") return "failed";
+    if (row.status === "processing" && row.leaseUntil > now) return "processing";
+    return "queued";
+  }
+
+  claimTelegramUpdate(updateId: number, now = Date.now(), leaseMs = 60_000): TelegramOutboxItem | undefined {
+    let item: TelegramOutboxItem | undefined;
+    this.writeTransaction(() => {
+      const row = this.db.prepare(`
+        SELECT update_id, payload, status, attempts, available_at, lease_until, received_at, claim_token
+        FROM telegram_updates WHERE update_id = ?
+      `).get(updateId) as TelegramOutboxRow | undefined;
+      if (!row || row.status === "done" || row.status === "failed") return;
+      if (row.status === "processing" && row.lease_until > now) return;
+      const claimToken = randomUUID();
+      this.db.prepare(`
+        UPDATE telegram_updates
+        SET status = 'processing', attempts = attempts + 1, claim_token = ?, lease_until = ?
+        WHERE update_id = ?
+      `).run(claimToken, now + leaseMs, updateId);
+      item = {
+        updateId: Number(row.update_id),
+        payload: row.payload,
+        attempts: row.attempts + 1,
+        claimToken,
+        availableAt: row.available_at,
+        receivedAt: row.received_at,
+      };
+    });
+    return item;
+  }
+
+  claimTelegramUpdates(limit: number, now = Date.now(), leaseMs = 60_000): TelegramOutboxItem[] {
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 50);
+    const items: TelegramOutboxItem[] = [];
+    this.writeTransaction(() => {
+      const rows = this.db.prepare(`
+        SELECT update_id, payload, status, attempts, available_at, lease_until, received_at, claim_token
+        FROM telegram_updates
+        WHERE (status = 'pending' AND available_at <= ?) OR (status = 'processing' AND lease_until <= ?)
+        ORDER BY received_at ASC, update_id ASC LIMIT ?
+      `).all(now, now, bounded) as TelegramOutboxRow[];
+      for (const row of rows) {
+        const claimToken = randomUUID();
+        this.db.prepare(`
+          UPDATE telegram_updates
+          SET status = 'processing', attempts = attempts + 1, claim_token = ?, lease_until = ?
+          WHERE update_id = ?
+        `).run(claimToken, now + leaseMs, row.update_id);
+        items.push({
+          updateId: Number(row.update_id),
+          payload: row.payload,
+          attempts: row.attempts + 1,
+          claimToken,
+          availableAt: row.available_at,
+          receivedAt: row.received_at,
+        });
+      }
+    });
+    return items;
+  }
+
+  completeTelegramUpdate(updateId: number, claimToken: string, now = Date.now()): void {
+    const result = this.db.prepare(`
+      UPDATE telegram_updates
+      SET status = 'done', completed_at = ?, claim_token = NULL, lease_until = 0, last_error = NULL
+      WHERE update_id = ? AND claim_token = ? AND status = 'processing'
+    `).run(now, updateId, claimToken);
+    if (result.changes !== 1) throw new Error("Telegram update claim was lost before completion");
+  }
+
+  failTelegramUpdate(updateId: number, claimToken: string, error: string, now: number, retryAt: number, maxAttempts: number): void {
+    this.db.prepare(`
+      UPDATE telegram_updates
+      SET status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END,
+        available_at = ?, claim_token = NULL, lease_until = 0, last_error = ?
+      WHERE update_id = ? AND claim_token = ? AND status = 'processing'
+    `).run(Math.max(1, maxAttempts), retryAt, error.slice(0, 500), updateId, claimToken);
   }
 
   listWithdrawals(): PublicWithdrawal[] {

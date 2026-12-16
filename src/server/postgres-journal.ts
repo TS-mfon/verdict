@@ -15,6 +15,8 @@ import {
   type ProfilePatch,
   type PublicMarket,
   type PublicWithdrawal,
+  type TelegramEnqueueState,
+  type TelegramOutboxItem,
   type UserProfile,
   type VaultEvent,
   type Withdrawal,
@@ -28,6 +30,16 @@ type Client = pg.PoolClient;
 type Row = { data?: unknown; progress?: unknown; value?: unknown; canonical?: string };
 type Table = "markets" | "withdrawals";
 type Deployment = { vault: string; resolver?: string };
+type TelegramRow = {
+  update_id: string | number;
+  payload: string;
+  status: TelegramEnqueueState | "pending";
+  attempts: number;
+  available_at: string | number;
+  lease_until: string | number;
+  received_at: string | number;
+  claim_token?: string | null;
+};
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS metadata (
@@ -95,6 +107,19 @@ const SCHEMA = `
     created_at BIGINT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS telegram_links_owner ON telegram_links (owner);
+  CREATE TABLE IF NOT EXISTS telegram_updates (
+    update_id BIGINT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    available_at BIGINT NOT NULL,
+    lease_until BIGINT NOT NULL DEFAULT 0,
+    claim_token TEXT,
+    received_at BIGINT NOT NULL,
+    completed_at BIGINT,
+    last_error TEXT
+  );
+  CREATE INDEX IF NOT EXISTS telegram_updates_due ON telegram_updates (status, available_at);
 `;
 
 function publicWithdrawal(withdrawal: Withdrawal): PublicWithdrawal {
@@ -392,6 +417,98 @@ export class PostgresJournal implements JournalStore {
       FROM profiles WHERE telegram_chat_id = $1
     `, [chatId]);
     return rows.rows[0];
+  }
+
+  async enqueueTelegramUpdate(updateId: number, payload: string, now = Date.now()): Promise<TelegramEnqueueState> {
+    if (!Number.isSafeInteger(updateId) || updateId < 0) throw new Error("A Telegram update needs a safe numeric id");
+    const result = await this.query<TelegramRow>(`
+      INSERT INTO telegram_updates
+        (update_id, payload, status, attempts, available_at, lease_until, received_at)
+      VALUES ($1, $2, 'pending', 0, $3, 0, $3)
+      ON CONFLICT (update_id) DO UPDATE SET update_id = EXCLUDED.update_id
+      RETURNING update_id, payload, status, attempts, available_at, lease_until, received_at, claim_token
+    `, [updateId, payload, now]);
+    const row = result.rows[0]!;
+    if (row.status === "done") return "done";
+    if (row.status === "failed") return "failed";
+    if (row.status === "processing" && Number(row.lease_until) > now) return "processing";
+    return "queued";
+  }
+
+  async claimTelegramUpdate(updateId: number, now = Date.now(), leaseMs = 60_000): Promise<TelegramOutboxItem | undefined> {
+    return this.transaction(async (client) => {
+      const result = await client.query<TelegramRow>(`
+        SELECT update_id, payload, status, attempts, available_at, lease_until, received_at, claim_token
+        FROM telegram_updates WHERE update_id = $1 FOR UPDATE
+      `, [updateId]);
+      const row = result.rows[0];
+      if (!row || row.status === "done" || row.status === "failed") return undefined;
+      if (row.status === "processing" && Number(row.lease_until) > now) return undefined;
+      const claimToken = randomUUID();
+      await client.query(`
+        UPDATE telegram_updates
+        SET status = 'processing', attempts = attempts + 1, claim_token = $1, lease_until = $2
+        WHERE update_id = $3
+      `, [claimToken, now + leaseMs, updateId]);
+      return {
+        updateId: Number(row.update_id),
+        payload: row.payload,
+        attempts: Number(row.attempts) + 1,
+        claimToken,
+        availableAt: Number(row.available_at),
+        receivedAt: Number(row.received_at),
+      };
+    });
+  }
+
+  async claimTelegramUpdates(limit: number, now = Date.now(), leaseMs = 60_000): Promise<TelegramOutboxItem[]> {
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 50);
+    return this.transaction(async (client) => {
+      const result = await client.query<TelegramRow>(`
+        SELECT update_id, payload, status, attempts, available_at, lease_until, received_at, claim_token
+        FROM telegram_updates
+        WHERE (status = 'pending' AND available_at <= $1) OR (status = 'processing' AND lease_until <= $1)
+        ORDER BY received_at ASC, update_id ASC
+        LIMIT $2
+        FOR UPDATE SKIP LOCKED
+      `, [now, bounded]);
+      const items: TelegramOutboxItem[] = [];
+      for (const row of result.rows) {
+        const claimToken = randomUUID();
+        await client.query(`
+          UPDATE telegram_updates
+          SET status = 'processing', attempts = attempts + 1, claim_token = $1, lease_until = $2
+          WHERE update_id = $3
+        `, [claimToken, now + leaseMs, row.update_id]);
+        items.push({
+          updateId: Number(row.update_id),
+          payload: row.payload,
+          attempts: Number(row.attempts) + 1,
+          claimToken,
+          availableAt: Number(row.available_at),
+          receivedAt: Number(row.received_at),
+        });
+      }
+      return items;
+    });
+  }
+
+  async completeTelegramUpdate(updateId: number, claimToken: string, now = Date.now()) {
+    const result = await this.query(`
+      UPDATE telegram_updates
+      SET status = 'done', completed_at = $1, claim_token = NULL, lease_until = 0, last_error = NULL
+      WHERE update_id = $2 AND claim_token = $3 AND status = 'processing'
+    `, [now, updateId, claimToken]);
+    if (result.rowCount !== 1) throw new Error("Telegram update claim was lost before completion");
+  }
+
+  async failTelegramUpdate(updateId: number, claimToken: string, error: string, now: number, retryAt: number, maxAttempts: number) {
+    await this.query(`
+      UPDATE telegram_updates
+      SET status = CASE WHEN attempts >= $1 THEN 'failed' ELSE 'pending' END,
+        available_at = $2, claim_token = NULL, lease_until = 0, last_error = $3
+      WHERE update_id = $4 AND claim_token = $5 AND status = 'processing'
+    `, [Math.max(1, maxAttempts), retryAt, error.slice(0, 500), updateId, claimToken]);
   }
 
   async listWithdrawals() {

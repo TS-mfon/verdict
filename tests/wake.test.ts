@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dispatchWorkerTerms, dispatchWorkerWake } from "../src/server/wake.ts";
+import { dispatchTelegramWake, dispatchWorkerTerms, dispatchWorkerWake } from "../src/server/wake.ts";
 
 const fixtureToken = "fixture-token";
 
@@ -44,6 +44,40 @@ test("worker wake reports an upstream failure without reading an unbounded body"
   assert.deepEqual(result, { dispatched: false, reason: "github-502" });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(cancelled, true);
+});
+
+test("telegram wake dispatches the update id for the durable drain job", async () => {
+  let request: { url: string; init?: RequestInit } | undefined;
+  const result = await dispatchTelegramWake({
+    repository: "stellar/verdict",
+    token: fixtureToken,
+    updateId: 9_007_199_254,
+    fetchImpl: async (input, init) => {
+      request = { url: String(input), init };
+      return new Response(null, { status: 204 });
+    },
+  });
+  assert.deepEqual(result, { dispatched: true, status: 204 });
+  const body = JSON.parse(String(request?.init?.body));
+  assert.equal(body.event_type, "telegram-wake");
+  assert.equal(body.client_payload.updateId, 9_007_199_254);
+  assert.equal(body.client_payload.reason, "telegram-message");
+  assert.ok(!String(request?.init?.body).includes(fixtureToken));
+});
+
+test("telegram wake omits an invalid update id but remains dispatchable", async () => {
+  let body = "";
+  const result = await dispatchTelegramWake({
+    repository: "stellar/verdict",
+    token: fixtureToken,
+    updateId: -1,
+    fetchImpl: async (_input, init) => {
+      body = String(init?.body);
+      return new Response(null, { status: 204 });
+    },
+  });
+  assert.equal(result.dispatched, true);
+  assert.equal("updateId" in JSON.parse(body).client_payload, false);
 });
 
 test("terms relay sends a hash-bound market-terms event", async () => {

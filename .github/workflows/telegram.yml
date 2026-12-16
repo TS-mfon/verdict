@@ -3,6 +3,8 @@ name: Verdict Telegram bot
 on:
   schedule:
     - cron: "2-59/5 * * * *"
+  repository_dispatch:
+    types: [telegram-wake]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +20,7 @@ jobs:
     timeout-minutes: 5
     env:
       APP_ORIGIN: ${{ vars.APP_ORIGIN }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
       TELEGRAM_ALLOWED_CHAT_IDS: ${{ vars.TELEGRAM_ALLOWED_CHAT_IDS }}
@@ -45,15 +48,21 @@ jobs:
           restore-keys: |
             verdict-telegram-
       - run: npm ci
-      - name: Configure instant webhook and command center
+      - name: Drain queued Telegram messages
         run: |
           if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_WEBHOOK_SECRET" ]; then
-            npm run telegram:setup
+            npm run telegram -- --drain
           elif [ -n "$TELEGRAM_BOT_TOKEN" ]; then
             echo "Webhook secret is not configured; running the polling fallback."
             npm run telegram -- --once
           else
             echo "Skipping Telegram poll: TELEGRAM_BOT_TOKEN is not configured."
+          fi
+      - name: Ensure instant webhook and command center
+        if: github.event_name != 'repository_dispatch'
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_WEBHOOK_SECRET" ]; then
+            npm run telegram:setup
           fi
       - name: Save Telegram offset
         if: always()

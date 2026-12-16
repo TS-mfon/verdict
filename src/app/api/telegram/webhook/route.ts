@@ -1,6 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { BodyTooLarge, readBoundedText } from "../../../../lib/bounded-body.ts";
+import { publicConfig } from "../../../../lib/server-config.ts";
+import { bindSharedVault, sharedJournal } from "../../../../server/shared-journal.ts";
+import { enqueueTelegramOutbox, processQueuedTelegramUpdate } from "../../../../server/telegram-outbox.ts";
 import { handleTelegramUpdate, type TelegramUpdate } from "../../../../server/telegram.ts";
+import { dispatchTelegramWake, type WakeResult } from "../../../../server/wake.ts";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -11,6 +15,18 @@ function sameSecret(provided: string, expected: string) {
   const a = createHash("sha256").update(provided).digest();
   const b = createHash("sha256").update(expected).digest();
   return timingSafeEqual(a, b);
+}
+
+async function outboxStore() {
+  try {
+    const journal = sharedJournal();
+    const { vault } = publicConfig();
+    if (vault) await bindSharedVault(journal, vault);
+    return journal;
+  } catch (error) {
+    console.error("Telegram outbox unavailable.", error instanceof Error ? error.message.slice(0, 200) : "unknown");
+    return undefined;
+  }
 }
 
 export async function POST(request: Request) {
@@ -30,13 +46,37 @@ export async function POST(request: Request) {
     return Response.json({ ok: false }, { status: error instanceof BodyTooLarge ? 413 : 400 });
   }
 
-  try {
-    await handleTelegramUpdate(update, token, {
-      origin: process.env.APP_ORIGIN?.trim() || new URL(request.url).origin,
+  const origin = process.env.APP_ORIGIN?.trim() || new URL(request.url).origin;
+  const wake = () => dispatchTelegramWake({
+    repository: process.env.GITHUB_REPOSITORY ?? "",
+    token: process.env.GITHUB_DISPATCH_TOKEN ?? "",
+    updateId: update.update_id,
+  }).catch((error: unknown): WakeResult => {
+    console.warn("Telegram wake dispatch failed.", error instanceof Error ? error.message.slice(0, 200) : "unknown");
+    return { dispatched: false, reason: "dispatch-failed" };
+  });
+
+  const journal = await outboxStore();
+  let dispatch: Promise<WakeResult> | undefined;
+  if (journal) {
+    try {
+      const state = await enqueueTelegramOutbox(journal, update);
+      if (state === "queued") dispatch = wake();
+      await processQueuedTelegramUpdate(journal, update, { token, origin });
+    } catch (error) {
+      console.error("Telegram webhook outbox failed.", error instanceof Error ? error.message.slice(0, 200) : "unknown");
+      dispatch ??= wake();
+      await handleTelegramUpdate(update, token, { origin }).catch((failure: unknown) => {
+        console.error("Telegram webhook fallback failed.", failure instanceof Error ? failure.message.slice(0, 200) : "unknown");
+      });
+    }
+  } else {
+    dispatch = wake();
+    await handleTelegramUpdate(update, token, { origin }).catch((failure: unknown) => {
+      console.error("Telegram webhook failed.", failure instanceof Error ? failure.message.slice(0, 200) : "unknown");
     });
-  } catch (error) {
-    console.error("Telegram webhook failed.", error instanceof Error ? error.message.slice(0, 200) : "unknown");
   }
+  await dispatch;
   return Response.json({ ok: true });
 }
 

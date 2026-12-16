@@ -10,6 +10,8 @@ import {
   type ProfilePatch,
   type PublicMarket,
   type PublicWithdrawal,
+  type TelegramEnqueueState,
+  type TelegramOutboxItem,
   type UserProfile,
   type VaultEvent,
   type Withdrawal,
@@ -45,6 +47,11 @@ export interface JournalStore {
   consumeTelegramLink(code: string, chatId: string, username: string | undefined, now?: number): Promise<string | undefined>;
   clearTelegramLink(owner: string): Promise<void>;
   getProfileByTelegram(chatId: string): Promise<UserProfile | undefined>;
+  enqueueTelegramUpdate(updateId: number, payload: string, now?: number): Promise<TelegramEnqueueState>;
+  claimTelegramUpdate(updateId: number, now?: number, leaseMs?: number): Promise<TelegramOutboxItem | undefined>;
+  claimTelegramUpdates(limit: number, now?: number, leaseMs?: number): Promise<TelegramOutboxItem[]>;
+  completeTelegramUpdate(updateId: number, claimToken: string, now?: number): Promise<void>;
+  failTelegramUpdate(updateId: number, claimToken: string, error: string, now: number, retryAt: number, maxAttempts: number): Promise<void>;
   listWithdrawals(): Promise<PublicWithdrawal[]>;
   listWithdrawalsByOwner(owner: string, limit?: number): Promise<PublicWithdrawal[]>;
   markets(): Promise<Market[]>;
@@ -89,6 +96,21 @@ export class LocalJournal implements JournalStore {
   }
   async clearTelegramLink(owner: string) { this.journal.clearTelegramLink(owner); }
   async getProfileByTelegram(chatId: string) { return this.journal.getProfileByTelegram(chatId); }
+  async enqueueTelegramUpdate(updateId: number, payload: string, now?: number) {
+    return this.journal.enqueueTelegramUpdate(updateId, payload, now);
+  }
+  async claimTelegramUpdate(updateId: number, now?: number, leaseMs?: number) {
+    return this.journal.claimTelegramUpdate(updateId, now, leaseMs);
+  }
+  async claimTelegramUpdates(limit: number, now?: number, leaseMs?: number) {
+    return this.journal.claimTelegramUpdates(limit, now, leaseMs);
+  }
+  async completeTelegramUpdate(updateId: number, claimToken: string, now?: number) {
+    this.journal.completeTelegramUpdate(updateId, claimToken, now);
+  }
+  async failTelegramUpdate(updateId: number, claimToken: string, error: string, now: number, retryAt: number, maxAttempts: number) {
+    this.journal.failTelegramUpdate(updateId, claimToken, error, now, retryAt, maxAttempts);
+  }
   async listWithdrawals() { return this.journal.listWithdrawals(); }
   async listWithdrawalsByOwner(owner: string, limit?: number) { return this.journal.listWithdrawalsByOwner(owner, limit); }
   async markets() { return this.journal.markets(); }

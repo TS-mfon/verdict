@@ -303,10 +303,14 @@ export async function handleTelegramUpdate(update: TelegramUpdate, token: string
     if (response) await sendReply(token, message.chat.id, response);
   } catch (error) {
     console.error(`Telegram command /${command.name}:`, error instanceof Error ? error.message : error);
-    await telegramApi(token, "sendMessage", {
-      chat_id: message.chat.id,
-      text: "That command could not complete. Try /help or open the app.",
-      parse_mode: "HTML",
-    }).catch(() => {});
+    try {
+      await telegramApi(token, "sendMessage", {
+        chat_id: message.chat.id,
+        text: "That command could not complete. Try /help or open the app.",
+        parse_mode: "HTML",
+      });
+    } catch {
+      throw error;
+    }
   }
 }

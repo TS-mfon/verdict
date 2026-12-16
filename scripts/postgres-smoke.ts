@@ -60,6 +60,22 @@ try {
   ], { ledger: 44 }), /conflict/i);
   assert.deepEqual(await journal.getCursor(), { ledger: 43, cursor: "fixture-b" });
 
+  const telegramPayload = JSON.stringify({ update_id: 9_001 });
+  assert.equal(await journal.enqueueTelegramUpdate(9_001, telegramPayload, 1_000), "queued");
+  assert.equal(await journal.enqueueTelegramUpdate(9_001, telegramPayload, 1_000), "queued");
+  const claimedTelegram = await journal.claimTelegramUpdate(9_001, 1_000, 500);
+  assert.equal(claimedTelegram?.attempts, 1);
+  assert.equal(await journal.claimTelegramUpdate(9_001, 1_100, 500), undefined);
+  await journal.completeTelegramUpdate(9_001, claimedTelegram!.claimToken, 1_200);
+  assert.equal(await journal.enqueueTelegramUpdate(9_001, telegramPayload, 1_300), "done");
+  assert.deepEqual(await journal.claimTelegramUpdates(10, 1_300, 500), []);
+  await journal.enqueueTelegramUpdate(9_002, JSON.stringify({ update_id: 9_002 }), 2_000);
+  const retriedTelegram = await journal.claimTelegramUpdates(10, 2_000, 500);
+  assert.equal(retriedTelegram.length, 1);
+  await journal.failTelegramUpdate(9_002, retriedTelegram[0].claimToken, "retry later", 2_000, 3_000, 2);
+  assert.deepEqual(await journal.claimTelegramUpdates(10, 2_999, 500), []);
+  assert.equal((await journal.claimTelegramUpdates(10, 3_000, 500)).length, 1);
+
   const lease = await journal.acquireLease(1_000, 100);
   assert.ok(lease);
   const second = new PostgresJournal(connectionString, { schema });
