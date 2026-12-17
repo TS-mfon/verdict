@@ -499,7 +499,8 @@ The continuation pass focused on the close → GenLayer review → Stellar settl
 
 Direct Postgres inspection and cache-busted live reads confirmed that hourly Polymarket syncs append without clearing:
 
-- 24 markets persisted and remained listed across syncs (IDs 1–23 remained while a new market was appended).
+- 24 markets persisted and remained listed across syncs (IDs 1–23 remained while market #24 was appended).
+- The next hourly sync appended market #25 while retaining IDs 1–24; the live `/api/markets` response returned 25 open markets with `x-verdict-catalog: live`.
 - 24 metadata rows and 91 YES/NO price snapshots were retained.
 - Latest verified sync timestamp: `2026-12-17T21:14:15Z`.
 - `/api/markets` returned `x-verdict-catalog: live` with the retained roster.

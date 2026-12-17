@@ -125,7 +125,7 @@ The worker also requires the live runtime secrets documented in `.env.example`; 
 
 ## 6. Catalog retention
 
-The hourly Polymarket job upserts metadata; it never truncates the market table. A later poll adds unseen source markets and refreshes mutable metadata/prices for existing markets, while earlier markets remain in the journal and `/api/markets`. This was verified against production Postgres on 2026-12-17: **24 markets** (21 AMM, 3 pooled) remain listed across syncs, all 24 with metadata and 91 recorded price snapshots. Regression coverage lives in `tests/market-sync.test.ts` (`a later poll adds new markets without clearing previously imported ones`).
+The hourly Polymarket job upserts metadata; it never truncates the market table. A later poll adds unseen source markets and refreshes mutable metadata/prices for existing markets, while earlier markets remain in the journal and `/api/markets`. This was verified against production Postgres on 2026-12-17: **24 markets** (21 AMM, 3 pooled) remained listed across syncs, all 24 with metadata and 91 recorded price snapshots. A subsequent hourly sync appended market **#25** while IDs 1–24 remained live, confirmed by the production `/api/markets` response. Regression coverage lives in `tests/market-sync.test.ts` (`a later poll adds new markets without clearing previously imported ones`).
 
 The Vercel catalog caches the live read for 60 seconds and briefly serves the bundled snapshot only while a cold journal read times out; the live roster replaces it automatically.
 

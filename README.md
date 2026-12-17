@@ -245,7 +245,7 @@ Machine-readable receipts live in [`artifacts/deployments`](artifacts/deployment
 
 - V2 upload and deploy receipts finalized on Stellar Testnet at ledger `6292797`.
 - Curator account `#1` deposited 200 USDC into V2 and test trader account `#2` deposited 50 USDC.
-- 24 Polymarket-sourced AMM markets are live on V2 (19 initial, 5 appended by later hourly syncs) with a 5 USDC seed each; later syncs never clear or rewrite earlier markets. The production journal holds 24 metadata rows and 91 price snapshots.
+- 25 Polymarket-sourced AMM markets are live on V2 (19 initial, 6 appended by later hourly syncs) with a 5 USDC seed each; later syncs never clear or rewrite earlier markets. The 2026-12-17T21:14:15Z journal check held 24 markets, 24 metadata rows, and 91 price snapshots; the next hourly sync appended market #25 while retaining IDs 1–24.
 - The scoped operator completed a live 1 USDC YES buy (`89bc012ae96a3a3579651045db084e7a3eb9ec2c7a7260590c460ce64b39b6d3`), then sold the full position (`630dd86383f8f3def5ab98942310353599e5c4915b5f3f5a98cea140cbaeb611`). The trader ended at `49.9999999 USDC` with a zero position, and the curator held `105 USDC` after seeding.
 - Operator `withdraw_stellar` simulation is rejected while the owner's grant remains limited to `stake_for`, `buy_for`, `sell_for`, and `claim_for`.
 - The production faucet created a fresh Stellar account through Friendbot and returned `needsTrustline: true` before any USDC was sent.
