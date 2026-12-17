@@ -89,9 +89,12 @@ The app includes an opt-in passkey flow with sponsored Stellar transactions thro
 - `PENDING` means the source is not final yet; a later scan can start a fresh attempt.
 - `YES`, `NO`, and `VOID` are terminal results.
 - A finalized failed, canceled, or undetermined review becomes terminal `UNDETERMINED` until the refund deadline.
+- A finalized transaction that reverted before writing contract state (`FINISHED_WITH_ERROR`, typically a few seconds of clock skew at `resolves_at`) is retried after 10 s up to five times while the resolution window is open, then becomes terminal `UNDETERMINED`. No outcome is ever invented.
 - Stellar settlement verifies the final receipt, market key, terms hash, attempt ID, evidence hash, and exact decision before writing the outcome.
 
 The deployed StudioNext contract uses the required v0.4 runner header and a non-zero explicit fee envelope. Deployment is rejected when either is missing.
+
+See [`docs/RESOLUTION.md`](docs/RESOLUTION.md) for the complete resolution, settlement, and payout runbook, including the five-minute SLA architecture and its honest limits.
 
 ### Outbound CCTP withdrawals
 
@@ -172,10 +175,13 @@ The Next.js app is hosted on Vercel. There is no always-on settlement server:
 
 1. A confirmed customer action calls `/api/wake` after the Stellar transaction succeeds.
 2. The route dispatches a bounded `worker-wake` repository event.
-3. GitHub Actions runs one settlement pass, then exits.
-4. A five-minute schedule is the durable fallback if GitHub dispatch is unavailable.
+3. A wake dispatch runs `worker -- --settle` with a four-minute budget. It stays inside one runner while GenLayer admits, reviews, and finalizes the market and Stellar writes `mkt_set`, so a source that is already final at close settles in seconds rather than waiting for another run per step.
+4. The five-minute schedule runs `worker -- --watch`. It settles what is due, then sleeps without holding the journal lease until the next `resolves_at + 3s` within its horizon, and settles that close in the same runner.
+5. Open tabs add an exact close timer (`useMarketCloseWake`) at `max(resolves_at, closes_at) + 3s` and repeat at most once a minute while a due market remains unresolved.
 
 The wake call is an accelerator, never part of transaction success. A failed dispatch releases its rate-limit slot and returns a generic recoverable response.
+
+Watch runs and settle runs use separate Actions concurrency groups, so a wake never cancels an in-flight GenLayer review or Stellar settlement. Lease contention from a preempted watcher is retried inside the budget instead of failing the first tick. GitHub's cron is best-effort: a hard real-time five-minute guarantee with no open browser and a delayed schedule would require an always-on scheduler. If the external source has not published a final result, GenLayer correctly returns `PENDING` and no worker can force settlement.
 
 [`keepalive.yml`](.github/workflows/keepalive.yml) also requests the public catalog every five minutes. This keeps the serverless function and Neon compute from going cold between user sessions; it never performs a write.
 
@@ -201,6 +207,8 @@ The adversarial Soroban tests cover over-limit trades, daily-limit exhaustion, e
 [`market-sync.yml`](.github/workflows/market-sync.yml) runs at minute 17 of every hour. It reads live, open binary markets from Polymarket Gamma, creates a Stellar AMM market for each unseen source event through the configured curator, and refreshes mutable display metadata (image, 24-hour volume, liquidity, and YES/NO quotes) without rewriting the committed question or rules. New markets are seeded with `POLYMARKET_AMM_SEED_USDC` (5 USDC by default) so they can trade immediately. The curator can also queue the same sync from `/admin`.
 
 The sync is idempotent by `(source, source_id)`: a retry updates metadata and never creates a duplicate market. Previously polled markets are never deleted when a new batch arrives. If a creation fails, the remaining markets still refresh and the failure is returned in the bounded sync summary. Each refresh also records a YES/NO price snapshot, so charts continue to work when the public source history endpoint is unavailable. Missing Polymarket CLOB token IDs are resolved on demand from the source market.
+
+Production retention was verified against the shared Postgres journal on 2026-12-17: successive hourly syncs retained all earlier IDs and appended a new market each time (24 open markets, 24 metadata rows, 91 price snapshots at the latest sync `2026-12-17T21:14:15Z`).
 
 The app also heals the schedule. When `GET /api/markets` sees a catalog whose newest `syncedAt` is older than 55 minutes, it dispatches the same `market-sync` event after the response. The worker exits early when another run already refreshed the catalog, so duplicate dispatches are cheap. A build-time snapshot (`src/data/catalog-snapshot.json`) is served for at most the first few seconds of a cold Neon start, then replaced by the live journal on the next request. Returning browsers also paint their last catalog from local storage while the network refreshes it.
 
@@ -237,7 +245,7 @@ Machine-readable receipts live in [`artifacts/deployments`](artifacts/deployment
 
 - V2 upload and deploy receipts finalized on Stellar Testnet at ledger `6292797`.
 - Curator account `#1` deposited 200 USDC into V2 and test trader account `#2` deposited 50 USDC.
-- 19 initial Polymarket-sourced AMM markets were created on V2 with a 5 USDC seed each; later hourly syncs append new markets without clearing or rewriting earlier ones.
+- 24 Polymarket-sourced AMM markets are live on V2 (19 initial, 5 appended by later hourly syncs) with a 5 USDC seed each; later syncs never clear or rewrite earlier markets. The production journal holds 24 metadata rows and 91 price snapshots.
 - The scoped operator completed a live 1 USDC YES buy (`89bc012ae96a3a3579651045db084e7a3eb9ec2c7a7260590c460ce64b39b6d3`), then sold the full position (`630dd86383f8f3def5ab98942310353599e5c4915b5f3f5a98cea140cbaeb611`). The trader ended at `49.9999999 USDC` with a zero position, and the curator held `105 USDC` after seeding.
 - Operator `withdraw_stellar` simulation is rejected while the owner's grant remains limited to `stake_for`, `buy_for`, `sell_for`, and `claim_for`.
 - The production faucet created a fresh Stellar account through Friendbot and returned `needsTrustline: true` before any USDC was sent.
@@ -262,8 +270,11 @@ src/app/profile.tsx      Public profile, avatar/settings, Telegram linking
 src/app/charts.tsx       Source-linked price and portfolio value charts
 src/app/portfolio.tsx    Deposit, withdrawal, payment links, position preview
 src/app/admin/page.tsx   Curator imports, staging, creation, resume
+src/app/use-close-wake.ts Open-tab close timer for the settlement worker
+src/lib/close-wake.ts    Pure close-wake planning and terminal filtering
 src/lib/                 Stellar, terms, trading, categories, profiles, CCTP
 src/server/              Journal, market history, Telegram webhook, worker, GenLayer
+docs/RESOLUTION.md       Resolution, settlement, payout runbook and SLA limits
 contracts/stellar/       Soroban V2 vault, operator grants, AMM accounting (29 tests)
 contracts/genlayer/      GenLayer v0.4 resolver and tests (29 tests)
 scripts/                 Deployment, vault migration, live checks, Telegram, UI/API agents
@@ -323,6 +334,7 @@ Start from [`.env.example`](.env.example). Never commit `.env.local`, private ke
 | Curator CLI | `STELLAR_CURATOR_SECRET` |
 | GenLayer | `GENLAYER_NETWORK=studio-dev`, `GENLAYER_RPC_URL`, `GENLAYER_SIGNER_KEY`, `GENLAYER_CONTRACT_ADDRESS`, `GENLAYER_RESOLUTION_LOOKUP=attempt` |
 | CCTP | `BASE_SEPOLIA_RPC_URL`, `ARBITRUM_SEPOLIA_RPC_URL`, `CCTP_EVM_RELAYER_KEY` |
+| Worker timing | `WORKER_SETTLE_SECONDS`, `WORKER_WATCH_HORIZON_SECONDS`, `WORKER_WATCH_SECONDS` |
 | GitHub wake | `GITHUB_REPOSITORY`, `GITHUB_DISPATCH_TOKEN`, `APP_ORIGIN` |
 | Market sync | `POLYMARKET_SYNC_LIMIT`, `POLYMARKET_SYNC_IDS`, `MARKET_SYNC_CREATE`, `POLYMARKET_AMM_SEED_USDC` |
 | Test faucet | `STELLAR_TEST_USER_SECRET` (Testnet treasury only) |
@@ -347,11 +359,14 @@ The client must also send a non-zero explicit fee envelope. StudioNext sponsors 
 ### Settlement worker
 
 ```bash
+npm run worker                       # local daemon, polls every 5 s
 npm run worker -- --once
+npm run worker -- --settle           # bounded settlement window (Actions wake)
+npm run worker -- --watch            # settle due markets, then watch the next close
 npm run journal:checkpoint
 ```
 
-[`worker.yml`](.github/workflows/worker.yml) runs every five minutes and on `worker-wake` / `market-terms` dispatches. It uses the shared `DATABASE_URL`, processes one bounded pass, verifies the journal schema, then exits.
+[`worker.yml`](.github/workflows/worker.yml) runs every five minutes with `--watch` and on `worker-wake` / `market-terms` dispatches with `--settle`. It uses the shared `DATABASE_URL`, verifies the journal schema, and prioritizes due market settlement before the CCTP withdrawal queue. Timing is bounded by `WORKER_SETTLE_SECONDS` (workflow `240`), `WORKER_WATCH_HORIZON_SECONDS` (`360`), and `WORKER_WATCH_SECONDS` (`600`). See [`docs/RESOLUTION.md`](docs/RESOLUTION.md) for the failover and retry invariants.
 
 ### Curator dashboard
 
@@ -401,7 +416,7 @@ python3 -B -m unittest discover -s contracts/genlayer/tests
 | Check | Current result |
 | --- | --- |
 | TypeScript typecheck | clean |
-| Unit / integration | 149 passing |
+| Unit / integration | 163 passing |
 | Chromium E2E | 22 passing |
 | Interactive UI agent | 8 scenarios, 37 steps, 0 findings |
 | Backend/API agent | 65 probes, 0 failed |
@@ -440,6 +455,9 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 
 ## Known limitations
 
+- Payouts are pull-based by design: `settle_market` writes the outcome and emits `mkt_set`, after which winners collect immediately with `claim`/`claim_for`. Funds are not pushed into every wallet automatically, which keeps settlement cost independent of holder count.
+- The five-minute settlement target depends on the published source already being final at close and on GitHub Actions starting the worker promptly. GitHub cron is best-effort; when no browser is open and a scheduled run starts late, a hard real-time guarantee would require an always-on scheduler. See [`docs/RESOLUTION.md`](docs/RESOLUTION.md).
+- If Polymarket or Kalshi has not published a final result at close, GenLayer correctly returns `PENDING`; the worker retries with backoff and settles as soon as the source finalizes, or refunds at `resolve_by`.
 - Inbound EVM → Stellar CCTP is not implemented.
 - The CCTP destination relayer (`0x5947A1ebAfa05847afC1a5BB73192f041d371D61`) is funded with 0.01 ETH on Base Sepolia and 0.1 ETH on Arbitrum Sepolia; the remaining check is a full claim → withdraw → destination-mint run.
 - The legacy V1 vault (`CDUX3W…`) still holds its original testnet funds and is not automatically migrated. V2 is the active vault; migration clears only vault-bound journal data while preserving profiles, Telegram links, and queued updates.
@@ -457,6 +475,8 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 - [ ] Hosted passkey acceptance test.
 - [x] V2 vault with scoped operator grants, Telegram in-chat trading, and 19 seeded Polymarket AMM markets.
 - [x] Source-linked market charts and hourly price snapshots.
+- [x] Automated review → settlement path with exact close wake, lease-contention retry, and clock-boundary revert recovery inside the five-minute target.
+- [x] Catalog retention across hourly polls (24 live markets, 91 price snapshots) verified on production Postgres.
 - [ ] Server-backed cost basis and portfolio analytics across devices.
 - [ ] Independent security audit and incident-response runbook.
 - [ ] Production deployment with real USDC and operational monitoring.

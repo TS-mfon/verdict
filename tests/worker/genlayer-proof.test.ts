@@ -125,7 +125,7 @@ test("GenLayer SDK reads latest-final consensus state only after successful fina
   assert.equal(reads, 0);
   status = "FINALIZED";
   execution = "FINISHED_WITH_ERROR";
-  assert.deepEqual(await load(), { state: "failed" });
+  assert.deepEqual(await load(), { state: "reverted" });
   assert.equal(reads, 0);
   execution = "NOT_VOTED";
   assert.deepEqual(await load(), { state: "failed" });

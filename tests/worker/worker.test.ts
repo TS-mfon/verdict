@@ -90,8 +90,8 @@ test("worker restarts from signed GenLayer and Stellar transactions and settles 
     assert.equal(journal.listMarkets()[0].state, "AWAITING_RESOLUTION");
     finalized = true;
     await worker.tick();
-    assert.equal(journal.markets()[0].retryAt, now + 60_000);
-    now += 59_999;
+    assert.equal(journal.markets()[0].retryAt, now + 30_000);
+    now += 29_999;
     await worker.tick();
     assert.equal(attempts, 1);
     now += 1;

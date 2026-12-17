@@ -13,6 +13,7 @@ import { recordTradeCost } from "../lib/position-cost.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
 import { MarketChart } from "./charts.tsx";
 import { useResource, useSession } from "./shell.tsx";
+import { useMarketCloseWake } from "./use-close-wake.ts";
 
 function useMarketState(id: string) {
   const { config, owner, revision } = useSession();
@@ -236,6 +237,7 @@ export function MarketDetail({ id, initialSide }: { id: string; initialSide: Sid
   const { watching, toggle } = useWatchlist();
   const [copied, setCopied] = useState(false);
   const { data, error } = useResource<PublicMarket[]>("/api/markets", 7_000, "verdict:market-catalog");
+  useMarketCloseWake(data);
   const market = data?.find(item => item.id === id);
   const live = useMarketState(id);
   const chain = live.chain && market && live.chain.termsHash === market.termsHash && live.chain.kind === market.kind &&

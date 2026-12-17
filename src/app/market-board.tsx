@@ -9,9 +9,9 @@ import { compactUsd, displayTime, priceCents, sourceLabel, timeUntil, type Publi
 import { readMarket } from "../lib/stellar.ts";
 import { meaningfulMarketFigures, selectMarkets, type MarketFilter } from "../lib/trading.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
-import { requestWorkerWake } from "../lib/wake.ts";
 import { GlassMarketHero } from "./glass-hero.tsx";
 import { getJson, useResource, useSession } from "./shell.tsx";
+import { useMarketCloseWake } from "./use-close-wake.ts";
 
 const filters: MarketFilter[] = ["All markets", "Ending soon", "Tradable", "Pooled", "Settled", "Watching"];
 type Sort = "Ending soon" | "Latest review" | "Newest" | "Question A–Z";
@@ -121,6 +121,7 @@ export function MarketBoard({ glass = false }: { glass?: boolean }) {
   const { config, owner } = useSession();
   const { watching, toggle } = useWatchlist();
   const { data, error, refresh } = useResource<PublicMarket[]>("/api/markets", 9_000, "verdict:market-catalog");
+  useMarketCloseWake(data);
   const searchInput = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState<MarketFilter>("All markets");
   const [category, setCategory] = useState("all");
@@ -140,16 +141,6 @@ export function MarketBoard({ glass = false }: { glass?: boolean }) {
     const requested = new URLSearchParams(window.location.search).get("category");
     if (requested && requested !== "all") setCategory(requested);
   }, []);
-
-  useEffect(() => {
-    if (!reviewing) return;
-    try {
-      const last = Number(sessionStorage.getItem("verdict:review-wake") ?? "0");
-      if (Date.now() - last < 10 * 60 * 1_000) return;
-      sessionStorage.setItem("verdict:review-wake", String(Date.now()));
-    } catch { /* Private browsing can disable session storage. */ }
-    void requestWorkerWake("markets-review-due");
-  }, [reviewing]);
 
   async function syncNow() {
     if (!owner || owner !== config.curator || syncing) return;

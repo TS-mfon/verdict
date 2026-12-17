@@ -2,6 +2,9 @@ name: Verdict settlement worker
 
 on:
   schedule:
+    # GitHub Actions is the durable fallback when no browser is open. Each
+    # run stays alive as a close watcher, so the next market close is settled
+    # inside the same runner instead of waiting for another cron tick.
     - cron: "*/5 * * * *"
   push:
     branches: [main]
@@ -13,13 +16,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: verdict-settlement-worker
-  cancel-in-progress: false
+  # Watchers hold no journal lease while sleeping, so a dispatch wake can run
+  # beside them and settle immediately instead of preempting active work. A
+  # newer scheduled watcher replaces the old one; settle runs queue in order so
+  # a wake never interrupts an in-flight GenLayer review or Stellar settlement.
+  group: verdict-worker-${{ github.event_name == 'schedule' && 'watch' || 'settle' }}
+  cancel-in-progress: ${{ github.event_name == 'schedule' }}
 
 jobs:
   settle:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 13
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       NEXT_PUBLIC_STELLAR_VAULT: ${{ secrets.NEXT_PUBLIC_STELLAR_VAULT }}
@@ -38,6 +45,12 @@ jobs:
       CCTP_EVM_RELAYER_KEY: ${{ secrets.CCTP_EVM_RELAYER_KEY }}
       WORKER_TERMS_HASH: ${{ github.event.client_payload.termsHash }}
       WORKER_TERMS: ${{ github.event.client_payload.terms }}
+      # Dispatch runs bound the whole review + settlement path to four minutes
+      # so wake-to-payout stays under the five-minute SLA. Scheduled runs watch
+      # the next six minutes for a close, then have four minutes to settle it.
+      WORKER_SETTLE_SECONDS: "240"
+      WORKER_WATCH_HORIZON_SECONDS: "360"
+      WORKER_WATCH_SECONDS: "600"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,8 +58,13 @@ jobs:
           node-version: 22.13.0
           cache: npm
       - run: npm ci
-      - name: Process one settlement pass
-        run: npm run worker -- --once
+      - name: Settle due markets or watch for the next close
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            npm run worker -- --watch
+          else
+            npm run worker -- --settle
+          fi
       - name: Verify shared Postgres journal
         if: always()
         run: npm run journal:checkpoint

@@ -479,3 +479,46 @@ The production handover pass added and verified the following:
 - **Telegram schedule guarded.** A missing bot token produces a successful no-op instead of a red scheduled workflow.
 - **Live probes passed.** Production `/`, `/api/config`, `/api/markets`, owner-scoped withdrawals, invalid-owner handling, import validation, CCTP fee lookup, preflight, method limits, and oversized/malformed wake handling returned their expected status codes.
 - **Adversarial agents rerun.** The backend agent passed 65/65 probes with zero findings; the UI agent passed 8 scenarios and 37 interaction steps with zero findings.
+
+## Phase 6 - Resolution, settlement, and catalog-retention audit
+
+The continuation pass focused on the close → GenLayer review → Stellar settlement → payout path and on keeping previously polled markets visible.
+
+### Issues found and fixed
+
+- **[BUG-052] Single-pass worker could not meet the five-minute close target.** Each Actions wake ran one tick and exited, so a GenLayer review that needed admission polling, finalization, and a Stellar settlement receipt required multiple dispatches. Added `settleWindow()` (`--settle`) that keeps one runner alive through the full lifecycle with 3-second active polling, and `watchWindow()` (`--watch`) that sleeps without holding the lease until the next `resolves_at + 3s` close and settles it in the same runner.
+- **[BUG-053] Outbound CCTP backlog could run before market settlement.** Ticks now reconcile all due market settlements before touching the withdrawal queue, so bridge work cannot starve a closing market.
+- **[BUG-054] PENDING source checks retried too slowly and indiscriminately.** PENDING is still not final, but the first three retries now happen at 30 s, then 60 s, 120 s, 240 s, and 300 s. Each retry uses a fresh attempt ID and clears the previous attempt, allowing settlement within the SLA once the source publishes.
+- **[BUG-055] No exact close-time wake from the app.** Added `planCloseWake()` and `useMarketCloseWake()`, invoked by the market board and market detail views. They fire a wake at `max(resolves_at, closes_at) + 3s`, repeat at most once a minute while a due market is unresolved, and ignore settled/outcome/terminal markets.
+- **[BUG-056] Watcher busy-loop when a retry landed beyond the settle sub-budget.** `watchWindow()` now sleeps to `nextRetryAt` and tracks the pending retry instead of immediately re-entering settlement. Covered by a regression test.
+- **[BUG-057] Lease contention failed a fresh runner after watcher preemption.** `tick({ requireScan: true })` threw on a held 60-second lease, so a dispatch immediately after a cancelled watcher could fail. `--settle` and `--watch` now retry lease acquisition and preserve the initial scan requirement until the first successful scan; `watchWindow()` no longer clears its first-tick scan flag on an error.
+- **[BUG-058] Clock-boundary GenLayer execution reverts became terminal UNDETERMINED.** A finalized `FINISHED_WITH_ERROR` transaction wrote no contract state, yet was treated like a GenLayer undetermined decision. The client now distinguishes `reverted` from terminal `failed`; the worker retries an execution revert after 10 s up to five times while the resolution window is open, then becomes terminal `UNDETERMINED`. A canceled, non-accepted, or otherwise finalized failed review remains terminal immediately.
+- **[BUG-059] Wake dispatches could cancel an active settlement runner.** The workflow used one concurrency group with `cancel-in-progress: true`, so a minute-by-minute close wake could kill an in-flight GenLayer review or Stellar settlement. Scheduled watchers now use `verdict-worker-watch` (replace sleeping watchers) while wake/push resolves use `verdict-worker-settle` with queueing, never preempting active work.
+
+### Production catalog retention
+
+Direct Postgres inspection and cache-busted live reads confirmed that hourly Polymarket syncs append without clearing:
+
+- 24 markets persisted and remained listed across syncs (IDs 1–23 remained while a new market was appended).
+- 24 metadata rows and 91 YES/NO price snapshots were retained.
+- Latest verified sync timestamp: `2026-12-17T21:14:15Z`.
+- `/api/markets` returned `x-verdict-catalog: live` with the retained roster.
+
+### Verification (Phase 6)
+
+- `npm run typecheck` — clean
+- `npm test` — **163 passing, 0 failing**
+- `npm run test:e2e` — **22 passing**
+- `npm run ui-agent` — **8 scenarios, 37 steps, 0 failed, 0 findings**
+- `npm run backend-agent` — **65 probes, 0 failed, 0 findings**
+- `npm run build` — clean
+- `npm audit --omit=dev` — 0 vulnerabilities
+- `cargo test --locked` — **29 passed**
+- `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` — clean
+- `python3 -B -m unittest discover -s contracts/genlayer/tests` — **29 passed**
+
+### Remaining external limits
+
+- A hard five-minute guarantee without an open browser and with delayed GitHub cron requires an always-on scheduler; the worker does not pretend cron is real-time.
+- `PENDING` is never fabricated into an outcome. If the external source has not finalized, settlement waits for finality or refunds at `resolve_by`.
+- `settle_market` makes payouts immediately claimable through `claim` / `claim_for`; it does not push USDC into every wallet in a loop.

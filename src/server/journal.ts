@@ -45,6 +45,8 @@ export interface MarketProgress extends Partial<Settlement> {
   resolution?: { outcome: Outcome; genlayerTx: string; evidenceHash: string; evidence: string };
   settlement?: SignedTransaction;
   voided?: SignedTransaction;
+  pendingChecks?: number;
+  revertChecks?: number;
   evidence?: string;
   retryAt?: number;
   error?: string;
@@ -76,7 +78,7 @@ export interface WithdrawalProgress {
   error?: string;
 }
 
-export type PublicMarket = MarketData & Omit<MarketProgress, "attempt" | "resolution" | "settlement" | "voided" | "retryAt">;
+export type PublicMarket = MarketData & Omit<MarketProgress, "attempt" | "resolution" | "settlement" | "voided" | "retryAt" | "pendingChecks" | "revertChecks">;
 export type PublicWithdrawal = WithdrawalData & Omit<WithdrawalProgress, "sourceMessage" | "message" | "attestation" | "mint" | "mintHistory" | "scanTo" | "retryAt" | "destinationFinalized">;
 export type Market = MarketData & MarketProgress;
 export type Withdrawal = WithdrawalData & WithdrawalProgress;
@@ -409,7 +411,7 @@ export class Journal {
   }
 
   listMarkets(): PublicMarket[] {
-    return this.markets().map(({ attempt: _attempt, resolution: _resolution, settlement: _settlement, voided: _voided, retryAt: _retryAt, ...market }) => market);
+    return this.markets().map(({ attempt: _attempt, resolution: _resolution, settlement: _settlement, voided: _voided, retryAt: _retryAt, pendingChecks: _pendingChecks, revertChecks: _revertChecks, ...market }) => market);
   }
 
   upsertMarketMetadata(metadata: MarketMetadata): void {

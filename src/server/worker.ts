@@ -12,11 +12,57 @@ import { marketKey, Stellar } from "./stellar";
 
 const leaseMs = 60_000;
 const retryMs = 20_000;
-const unresolvedSourceRetryMs = 60_000;
+const unresolvedSourceRetryMs = 30_000;
 const pollMs = 5_000;
+const settlePollMs = 3_000;
 const maxTermsBytes = 65_536;
 const transactionRecoveryAgeMs = 120_000;
 const maxWithdrawalsPerTick = 32;
+const closeWakePaddingMs = 3_000;
+const resolutionRevertRetryMs = 10_000;
+const maxResolutionReverts = 5;
+export const defaultSettleBudgetMs = 270_000;
+export const defaultWatchHorizonMs = 360_000;
+export const defaultWatchBudgetMs = 600_000;
+
+export class WorkerLeaseError extends Error {
+  constructor() {
+    super("Another worker is scanning the Stellar journal");
+    this.name = "WorkerLeaseError";
+  }
+}
+
+export type TickDueMarket = { id: string; retryAt?: number };
+export type TickSummary = {
+  skipped: boolean;
+  ledgerAt?: number;
+  due: TickDueMarket[];
+  nextResolveAt?: number;
+};
+export type WorkerSleep = (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+export type SettleWindowResult = { complete: boolean; due: number; ticks: number; nextRetryAt?: number };
+
+const defaultSleep: WorkerSleep = async (milliseconds, signal) => {
+  try {
+    await setTimeout(milliseconds, undefined, { signal });
+  } catch (error) {
+    if (!signal?.aborted) throw error;
+  }
+};
+
+function actionable(market: Market, ledgerAt: number) {
+  return market.state !== "SETTLED" && !(market.state === "UNDETERMINED" && market.resolveBy > ledgerAt);
+}
+
+// Keep retries inside the five-minute review window fast, then back off so a
+// source that takes hours to finalize cannot flood GenLayer with new attempts.
+function pendingRetryMs(checks: number) {
+  if (checks <= 3) return unresolvedSourceRetryMs;
+  if (checks === 4) return 60_000;
+  if (checks === 5) return 120_000;
+  if (checks === 6) return 240_000;
+  return 300_000;
+}
 
 type Destination = Pick<EvmDestination, "nonceUsed" | "prepareMint" | "sendMint" | "receipt" | "findMint" | "recoverMint">;
 type ResolutionAttempt = NonNullable<Market["attempt"]>;
@@ -58,32 +104,175 @@ export class PredictionWorker {
     this.log = dependencies.log ?? console.error;
   }
 
-  async tick({ requireScan = false } = {}): Promise<void> {
+  async tick({ requireScan = false, withdrawals = true } = {}): Promise<TickSummary> {
     const lease = await this.journal.acquireLease(this.now(), leaseMs);
     if (!lease) {
-      if (requireScan) throw new Error("Another worker is scanning the Stellar journal");
-      return;
+      if (requireScan) throw new WorkerLeaseError();
+      return { skipped: true, due: [] };
     }
     const renew = () => this.journal.renewLease(lease, this.now(), leaseMs);
     try {
       await this.scan(renew, requireScan);
-      const withdrawals = await this.journal.withdrawals();
-      const pass = withdrawalPass(withdrawals);
-      // Bound one Actions pass so a backlog cannot run into the workflow timeout.
-      for (const withdrawal of withdrawals.slice(0, maxWithdrawalsPerTick)) {
-        if ((withdrawal.state === "MINTED" && withdrawal.destinationFinalized) || (withdrawal.retryAt ?? 0) > this.now()) continue;
-        await this.runWithdrawal(withdrawal, renew, pass);
+      let ledgerAt: number | undefined;
+      let due: TickDueMarket[] = [];
+      let nextResolveAt: number | undefined;
+      const unsettled = (await this.journal.markets()).filter((market) => market.state !== "SETTLED");
+      if (unsettled.length) {
+        ledgerAt = await this.dependencies.stellar.ledgerTime();
+        await renew();
+        const now = this.now();
+        // Settle closed markets before touching any withdrawal. An outbound
+        // bridge backlog must never push a market past its review deadline.
+        for (const market of unsettled) {
+          if (market.resolvesAt > ledgerAt || !actionable(market, ledgerAt) || (market.retryAt ?? 0) > now) continue;
+          await this.runMarket(market, ledgerAt, renew);
+        }
+        const remaining = await this.journal.markets();
+        due = remaining
+          .filter((market) => market.resolvesAt <= ledgerAt! && actionable(market, ledgerAt!) && market.state !== "AWAITING_TERMS")
+          .map((market) => ({ id: market.id, ...(market.retryAt === undefined ? {} : { retryAt: market.retryAt }) }));
+        nextResolveAt = remaining
+          .filter((market) => actionable(market, ledgerAt!) && market.resolvesAt > ledgerAt!)
+          .reduce<number | undefined>((next, market) => next === undefined || market.resolvesAt < next ? market.resolvesAt : next, undefined);
       }
-      const markets = (await this.journal.markets()).filter((market) => market.state !== "SETTLED" && (market.retryAt ?? 0) <= this.now());
-      if (!markets.length) return;
-      const ledgerTime = await this.dependencies.stellar.ledgerTime();
-      for (const market of markets) {
-        if (market.resolvesAt > ledgerTime) continue;
-        await this.runMarket(market, ledgerTime, renew);
+      if (withdrawals) {
+        const rows = await this.journal.withdrawals();
+        const pass = withdrawalPass(rows);
+        // Bound one Actions pass so a backlog cannot run into the workflow timeout.
+        for (const withdrawal of rows.slice(0, maxWithdrawalsPerTick)) {
+          if ((withdrawal.state === "MINTED" && withdrawal.destinationFinalized) || (withdrawal.retryAt ?? 0) > this.now()) continue;
+          await this.runWithdrawal(withdrawal, renew, pass);
+        }
       }
+      return { skipped: false, ...(ledgerAt === undefined ? {} : { ledgerAt }), due, ...(nextResolveAt === undefined ? {} : { nextResolveAt }) };
     } finally {
       await this.journal.releaseLease(lease);
     }
+  }
+
+  /**
+   * Stay inside one runner while a closed market moves through GenLayer
+   * admission, finalization, Stellar settlement, and receipt verification.
+   * The loop wakes as soon as a retry timer or GenLayer vote advances, so the
+   * whole resolution does not need a new GitHub Actions run per step.
+   */
+  async settleWindow(options: {
+    deadline: number; signal?: AbortSignal; pollMs?: number; requireScan?: boolean; sleep?: WorkerSleep; first?: TickSummary;
+  }): Promise<SettleWindowResult> {
+    const sleep = options.sleep ?? defaultSleep;
+    const poll = options.pollMs ?? settlePollMs;
+    let first = options.first;
+    let ticks = 0;
+    let nextRetryAt: number | undefined;
+    let scanRequired = !!options.requireScan;
+    while (!options.signal?.aborted) {
+      let result: TickSummary;
+      try {
+        result = first ?? await this.tick({ requireScan: scanRequired, withdrawals: ticks === 0 });
+      } catch (error) {
+        if (ticks === 0 && !(error instanceof WorkerLeaseError)) throw error;
+        if (error instanceof WorkerLeaseError) {
+          if (this.now() >= options.deadline) break;
+          await sleep(Math.min(poll, Math.max(1, options.deadline - this.now())), options.signal);
+          continue;
+        }
+        this.log(`Settlement loop: ${message(error)}`);
+        if (this.now() >= options.deadline) break;
+        await sleep(Math.min(poll, Math.max(1, options.deadline - this.now())), options.signal);
+        ticks += 1;
+        continue;
+      }
+      first = undefined;
+      if (!result.skipped) scanRequired = false;
+      ticks += 1;
+      if (result.skipped) {
+        if (this.now() >= options.deadline) break;
+        await sleep(Math.min(poll, Math.max(1, options.deadline - this.now())), options.signal);
+        continue;
+      }
+      if (!result.due.length) return { complete: true, due: 0, ticks };
+      const now = this.now();
+      if (now >= options.deadline) break;
+      const remaining = options.deadline - now;
+      const waitingOnTimer = result.due.every((item) => item.retryAt !== undefined && item.retryAt > now);
+      const earliest = Math.min(...result.due.map((item) => item.retryAt ?? now));
+      nextRetryAt = waitingOnTimer ? earliest : undefined;
+      if (waitingOnTimer && earliest >= options.deadline) break;
+      const delay = waitingOnTimer ? Math.min(earliest - now, remaining) : Math.min(poll, remaining);
+      await sleep(Math.max(1, delay), options.signal);
+    }
+    return { complete: false, due: 1, ticks, ...(nextRetryAt === undefined ? {} : { nextRetryAt }) };
+  }
+
+  /**
+   * Scheduled close watcher. It holds no lease while waiting, so a dispatch
+   * wake can settle immediately; when the next market reaches its resolution
+   * time it settles the full lifecycle in this same runner.
+   */
+  async watchWindow(options: {
+    deadline: number; horizonMs?: number; settleBudgetMs?: number; signal?: AbortSignal; sleep?: WorkerSleep; requireScan?: boolean;
+  }): Promise<{ handled: number; due: number }> {
+    const sleep = options.sleep ?? defaultSleep;
+    const horizon = options.horizonMs ?? defaultWatchHorizonMs;
+    const settleBudget = options.settleBudgetMs ?? defaultSettleBudgetMs;
+    let handled = 0;
+    let retryPending = false;
+    let first = true;
+    while (!options.signal?.aborted) {
+      const remaining = options.deadline - this.now();
+      if (remaining <= 0) return { handled, due: 1 };
+      let tick: TickSummary;
+      try {
+        tick = await this.tick({ requireScan: first && !!options.requireScan });
+      } catch (error) {
+        if (error instanceof WorkerLeaseError) {
+          if (this.now() >= options.deadline) return { handled, due: 1 };
+          await sleep(Math.min(pollMs, Math.max(1, options.deadline - this.now())), options.signal);
+          continue;
+        }
+        if (first) throw error;
+        first = false;
+        this.log(`Close watcher: ${message(error)}`);
+        await sleep(Math.min(pollMs, Math.max(1, remaining)), options.signal);
+        continue;
+      }
+      first = false;
+      if (tick.skipped) {
+        await sleep(Math.min(pollMs, Math.max(1, options.deadline - this.now())), options.signal);
+        continue;
+      }
+      if (tick.due.length) {
+        retryPending = false;
+        const settleDeadline = Math.min(options.deadline, this.now() + settleBudget);
+        const result = await this.settleWindow({ deadline: settleDeadline, signal: options.signal, sleep, first: tick });
+        if (result.complete) {
+          handled += 1;
+          continue;
+        }
+        const now = this.now();
+        if (result.nextRetryAt !== undefined && result.nextRetryAt > now && result.nextRetryAt < options.deadline) {
+          await sleep(Math.min(result.nextRetryAt - now, options.deadline - now), options.signal);
+          retryPending = true;
+          continue;
+        }
+        if (now < options.deadline) {
+          retryPending = true;
+          await sleep(Math.min(pollMs, Math.max(1, options.deadline - now)), options.signal);
+          continue;
+        }
+        return { handled, due: result.due };
+      }
+      if (retryPending) {
+        handled += 1;
+        retryPending = false;
+      }
+      if (tick.nextResolveAt === undefined) return { handled, due: 0 };
+      const nowSeconds = tick.ledgerAt ?? Math.floor(this.now() / 1_000);
+      const waitMs = Math.max(1, (tick.nextResolveAt - nowSeconds) * 1_000 + closeWakePaddingMs);
+      if (waitMs > horizon || this.now() + waitMs >= options.deadline) return { handled, due: 0 };
+      await sleep(waitMs, options.signal);
+    }
+    return { handled, due: 1 };
   }
 
   private async scan(renew: () => Promise<void>, requireScan: boolean) {
@@ -175,15 +364,35 @@ export class PredictionWorker {
     await renew();
     if (result.state === "failed") {
       await this.journal.updateMarket(market.id, {
-        state: "UNDETERMINED", attempt: undefined, retryAt: undefined,
+        state: "UNDETERMINED", attempt: undefined, pendingChecks: undefined, revertChecks: undefined, retryAt: undefined,
         error: "GenLayer finalized an undetermined, canceled, or failed review. This result is terminal; refunds open after the published deadline.",
       });
       return;
     }
+    if (result.state === "reverted") {
+      const checks = (market.revertChecks ?? 0) + 1;
+      if (checks > maxResolutionReverts || ledgerTime >= market.resolveBy) {
+        await this.journal.updateMarket(market.id, {
+          state: "UNDETERMINED", attempt: undefined, pendingChecks: undefined, revertChecks: undefined, retryAt: undefined,
+          error: "GenLayer repeatedly reverted the resolution transaction before writing state; refunds open after the published deadline.",
+        });
+        return;
+      }
+      await this.journal.updateMarket(market.id, {
+        attempt: undefined, revertChecks: checks, retryAt: this.now() + resolutionRevertRetryMs, error: undefined,
+      });
+      return;
+    }
     if (result.state === "pending") return this.reconcileFinalization(market, attempt, result.canFinalize, ledgerTime, renew);
-    if (result.outcome === "PENDING") return await this.retryMarket(market, undefined, unresolvedSourceRetryMs);
+    if (result.outcome === "PENDING") {
+      const checks = (market.pendingChecks ?? 0) + 1;
+      await this.journal.updateMarket(market.id, {
+        attempt: undefined, pendingChecks: checks, revertChecks: undefined, retryAt: this.now() + pendingRetryMs(checks), error: undefined,
+      });
+      return;
+    }
     await this.journal.updateMarket(market.id, {
-      state: "AWAITING_SETTLEMENT", attempt: undefined, error: undefined, retryAt: undefined,
+      state: "AWAITING_SETTLEMENT", attempt: undefined, pendingChecks: undefined, revertChecks: undefined, error: undefined, retryAt: undefined,
       resolution: { outcome: result.outcome, genlayerTx: attempt.protocolId, evidenceHash: result.evidenceHash, evidence: result.evidence },
     });
   }
@@ -285,7 +494,8 @@ export class PredictionWorker {
     const voided = await stellar.prepareVoid(market, ledgerTime);
     await renew();
     await this.journal.updateMarket(market.id, {
-      state: "AWAITING_SETTLEMENT", voided, attempt: undefined, resolution: undefined, settlement: undefined, error: undefined, retryAt: undefined,
+      state: "AWAITING_SETTLEMENT", voided, attempt: undefined, pendingChecks: undefined, revertChecks: undefined, resolution: undefined, settlement: undefined,
+      error: undefined, retryAt: undefined,
     });
     await stellar.sendVoid(market, voided);
   }
@@ -296,7 +506,7 @@ export class PredictionWorker {
       && market.resolution.evidenceHash === settlement.evidenceHash ? market.resolution.evidence : undefined;
     await this.journal.updateMarket(market.id, {
       ...settlement, genlayerTx: settlement.genlayerTx, evidenceHash: settlement.evidenceHash,
-      state: "SETTLED", evidence, attempt: undefined, resolution: undefined, settlement: undefined, voided: undefined,
+      state: "SETTLED", evidence, attempt: undefined, pendingChecks: undefined, revertChecks: undefined, resolution: undefined, settlement: undefined, voided: undefined,
       error: undefined, retryAt: undefined,
     });
   }
@@ -466,7 +676,24 @@ function endpoint(name: string, fallback?: string) {
   return url.toString();
 }
 
-export async function runWorker(options: { signal: AbortSignal; once?: boolean }) {
+export type WorkerMode = "daemon" | "once" | "settle" | "watch";
+
+function boundedSeconds(name: string, fallbackMs: number, minimumMs: number, maximumMs: number) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallbackMs;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) throw new Error(`${name} must be a number of seconds`);
+  return Math.min(maximumMs, Math.max(minimumMs, Math.round(parsed * 1_000)));
+}
+
+export async function runWorker(options: {
+  signal: AbortSignal;
+  once?: boolean;
+  mode?: WorkerMode;
+  settleBudgetMs?: number;
+  watchHorizonMs?: number;
+  watchBudgetMs?: number;
+}) {
   const network = genlayerNetwork(process.env.GENLAYER_NETWORK?.trim());
   const lookup = genlayerResolutionLookup(process.env.GENLAYER_RESOLUTION_LOOKUP?.trim());
   const vault = required("NEXT_PUBLIC_STELLAR_VAULT");
@@ -494,14 +721,35 @@ export async function runWorker(options: { signal: AbortSignal; once?: boolean }
       await journal.putTerms(relayedHash, relayedTerms);
     }
     const worker = new PredictionWorker(journal, { stellar, genlayer, destinations, startLedger });
+    const mode: WorkerMode = options.mode ?? (options.once ? "once" : "daemon");
+    if (mode === "once") {
+      await worker.tick({ requireScan: true });
+      return;
+    }
+    if (mode === "settle") {
+      const budget = options.settleBudgetMs ?? boundedSeconds("WORKER_SETTLE_SECONDS", defaultSettleBudgetMs, 10_000, 2_400_000);
+      const result = await worker.settleWindow({
+        deadline: Date.now() + budget, signal: options.signal, requireScan: true,
+      });
+      console.log(JSON.stringify({ mode, complete: result.complete, due: result.due, ticks: result.ticks }));
+      return;
+    }
+    if (mode === "watch") {
+      const horizon = options.watchHorizonMs ?? boundedSeconds("WORKER_WATCH_HORIZON_SECONDS", defaultWatchHorizonMs, 1_000, 1_200_000);
+      const budget = options.watchBudgetMs ?? boundedSeconds("WORKER_WATCH_SECONDS", defaultWatchBudgetMs, 60_000, 1_800_000);
+      const settleBudget = options.settleBudgetMs ?? boundedSeconds("WORKER_SETTLE_SECONDS", defaultSettleBudgetMs, 10_000, 2_400_000);
+      const result = await worker.watchWindow({
+        deadline: Date.now() + budget, horizonMs: horizon, settleBudgetMs: settleBudget, signal: options.signal, requireScan: true,
+      });
+      console.log(JSON.stringify({ mode, handled: result.handled, due: result.due }));
+      return;
+    }
     while (!options.signal.aborted) {
       try {
-        await worker.tick({ requireScan: options.once });
+        await worker.tick();
       } catch (error) {
-        if (options.once) throw error;
         console.error(`Worker tick: ${message(error)}`);
       }
-      if (options.once) break;
       await setTimeout(pollMs, undefined, { signal: options.signal }).catch((error: unknown) => {
         if (!options.signal.aborted) throw error;
       });
@@ -515,7 +763,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const controller = new AbortController();
   process.once("SIGTERM", () => controller.abort());
   process.once("SIGINT", () => controller.abort());
-  runWorker({ signal: controller.signal, once: process.argv.includes("--once") }).catch((error: unknown) => {
+  const args = process.argv.slice(2);
+  const mode: WorkerMode = args.includes("--watch") ? "watch"
+    : args.includes("--settle") ? "settle"
+      : args.includes("--once") ? "once" : "daemon";
+  runWorker({ signal: controller.signal, mode }).catch((error: unknown) => {
     console.error(message(error));
     process.exitCode = 1;
   });

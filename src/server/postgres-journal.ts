@@ -359,7 +359,7 @@ export class PostgresJournal implements JournalStore {
 
   async listMarkets() {
     return (await this.markets()).map(({ attempt: _attempt, resolution: _resolution, settlement: _settlement,
-      voided: _voided, retryAt: _retryAt, ...market }) => market);
+      voided: _voided, retryAt: _retryAt, pendingChecks: _pendingChecks, revertChecks: _revertChecks, ...market }) => market);
   }
 
   async upsertMarketMetadata(metadata: MarketMetadata) {

@@ -164,7 +164,10 @@ export class GenLayer {
     // A finalized transaction without a successful return is terminal for the market.
     // It must not keep the worker polling an undetermined or discarded decision forever.
     if (receipt.txExecutionResult === undefined && !receipt.txExecutionResultName) return { state: "failed" } as const;
-    if (!isSuccessful(receipt)) return { state: "failed" } as const;
+    if (!isSuccessful(receipt)) {
+      const reverted = receipt.txExecutionResultName === "FINISHED_WITH_ERROR" || receipt.txExecutionResult === 2;
+      return reverted ? { state: "reverted" } as const : { state: "failed" } as const;
+    }
     const encoded = await this.client.readContract({
       address: this.address, transactionHashVariant: TransactionHashVariant.LATEST_FINAL,
       ...(this.resolutionLookup === "attempt" ? { functionName: "get_attempt", args: [marketKey, attemptId] }
