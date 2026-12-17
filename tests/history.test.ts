@@ -40,7 +40,8 @@ test("history resolves a missing CLOB token from the source and survives a cold 
   t.after(() => { globalThis.fetch = original; });
   const market = snapshotMarket("1");
   assert.ok(market?.metadata);
-  const result = await loadMarketHistory(null, market.metadata, "1H", now);
+  const metadata = { ...market.metadata, yesPrice: undefined, syncedAt: now - 7_200 };
+  const result = await loadMarketHistory(null, metadata, "1H", now);
   assert.equal(result.source, "source");
   assert.deepEqual(result.points.map(point => point.yes), [0.41, 0.48]);
 });
@@ -51,7 +52,9 @@ test("history returns an empty stored series instead of throwing when upstreams 
   t.after(() => { globalThis.fetch = original; });
   const market = snapshotMarket("1");
   assert.ok(market?.metadata);
-  const result = await loadMarketHistory(null, market.metadata, "1H", Math.floor(Date.now() / 1_000));
+  const now = Math.floor(Date.now() / 1_000);
+  const metadata = { ...market.metadata, yesPrice: undefined, syncedAt: now - 7_200 };
+  const result = await loadMarketHistory(null, metadata, "1H", now);
   assert.equal(result.source, "stored");
   assert.deepEqual(result.points, []);
 });
