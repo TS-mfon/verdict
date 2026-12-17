@@ -24,6 +24,13 @@
       "notes": "Automated end-to-end trading and withdrawal tests."
     },
     {
+      "role": "stellar-telegram-operator",
+      "address": "GDFTBTMPE3NH2PEOFBLHK3W4D7BODZKDCQD6HJJHVRH3IQDNOCYI7LNQ",
+      "funded": true,
+      "assets": ["XLM"],
+      "notes": "Scoped delegated operator for Telegram trading; owner grants cap trades and never permit withdrawals."
+    },
+    {
       "role": "genlayer-operator",
       "address": "0xFf1670158f2c6A7C90a039004f85033973f6ca9d",
       "funded": true,

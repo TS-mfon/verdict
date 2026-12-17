@@ -1,0 +1,33 @@
+{
+  "network": "stellar-testnet",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "contract": "PredictionMarket",
+  "version": "v2",
+  "vault": "CAO43G2CZNXZYRVNE2VBEYNAFX6GDTLNTTI32U5XFOQLOR6PHG65VXZU",
+  "curator": "GBA647EK6YTHVZ5THMMZB2LKMJ4BCVZS2HZAEUSOGB4BN5ZQ32CQMEVN",
+  "relayer": "GDSL47C2UQO6BSPGQG3UQNU2XM2WPL527XAGLCEVKFQTAKAE5BF76SXK",
+  "operator": "GDFTBTMPE3NH2PEOFBLHK3W4D7BODZKDCQD6HJJHVRH3IQDNOCYI7LNQ",
+  "usdcSac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "cctpTokenMessengerMinter": "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
+  "cctpRoutes": [
+    {
+      "domain": 6,
+      "chainId": 84532,
+      "label": "Base Sepolia"
+    },
+    {
+      "domain": 3,
+      "chainId": 421614,
+      "label": "Arbitrum Sepolia"
+    }
+  ],
+  "wasmHash": "c428e5d415d7d3a472ab3d24d4b6063c362fa63d14769c5794aa215e9d6a5794",
+  "uploadTransaction": "25b7d242c028f6b5e0f0fadda5081656f241b85c81a527338c3724543f7457f9",
+  "uploadLedger": 6292796,
+  "deployTransaction": "61e4b93dedeb3f9654e46848380145c50fc85338e5211552ae7d457d51a768cb",
+  "deployLedger": 6292797,
+  "startLedger": 6292797,
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CAO43G2CZNXZYRVNE2VBEYNAFX6GDTLNTTI32U5XFOQLOR6PHG65VXZU",
+  "verifiedAt": "2026-12-17"
+}

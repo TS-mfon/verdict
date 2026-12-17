@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-16T10:20:13.268Z",
+  "generatedAt": "2026-12-17T18:28:44.558Z",
   "target": "http://127.0.0.1:3221",
   "steps": [
     {
@@ -463,7 +463,7 @@
     "terms": 4,
     "markets": 4,
     "withdrawals": 3,
-    "bytes": 110592
+    "bytes": 131072
   },
   "rpcCalls": 25,
   "githubDispatches": 12,

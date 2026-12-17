@@ -37,6 +37,7 @@ jobs:
       NEXT_PUBLIC_STELLAR_RPC_URL: ${{ vars.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org' }}
       STELLAR_RPC_URL: ${{ vars.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org' }}
       STELLAR_CURATOR_SECRET: ${{ secrets.STELLAR_CURATOR_SECRET }}
+      POLYMARKET_AMM_SEED_USDC: ${{ vars.POLYMARKET_AMM_SEED_USDC || '5' }}
       POLYMARKET_SYNC_LIMIT: ${{ vars.POLYMARKET_SYNC_LIMIT || '8' }}
       POLYMARKET_SYNC_IDS: ${{ vars.POLYMARKET_SYNC_IDS }}
       MARKET_SYNC_CREATE: ${{ vars.MARKET_SYNC_CREATE || 'true' }}

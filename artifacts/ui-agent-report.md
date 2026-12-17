@@ -1,6 +1,6 @@
 # Verdict UI agent report
 
-Generated: 2026-12-16T11:38:11.299Z
+Generated: 2026-12-17T18:26:11.755Z
 Target: http://127.0.0.1:3121
 
 ## Summary
@@ -14,7 +14,7 @@ Target: http://127.0.0.1:3121
 Viewport: 1440x960
 
 - PASS — Open landing and see the dive: Canvas dive and chapter headline rendered.
-- PASS — Scroll hint reaches the product story: Page moved to y=859.
+- PASS — Scroll hint reaches the product story: Page moved to y=839.
 - PASS — Pause, wheel-steer, and resume without scrolling the document: Pause state recovered and wheel did not scroll.
 - PASS — Wheel capture leaves a persistent navigation escape hatch: After the first wheel gesture the scroll hint fades while wheel steering remains captured. The navigation Markets link must stay visible as the way out.
 - PASS — Every chapter button changes the headline: All six chapter jumps updated the chapter state.

@@ -20,6 +20,7 @@
     "worker": "node --env-file-if-exists=.env.local --import tsx src/server/worker.ts",
     "telegram": "node --env-file-if-exists=.env.local --import tsx scripts/telegram-bot.ts",
     "journal:checkpoint": "node --env-file-if-exists=.env.local --import tsx scripts/checkpoint-journal.ts",
+    "journal:migrate-vault": "node --env-file-if-exists=.env.local --import tsx scripts/migrate-vault.ts",
     "market": "node --env-file-if-exists=.env.local --import tsx scripts/market.ts",
     "market:sync": "node --env-file-if-exists=.env.local --import tsx scripts/sync-markets.ts",
     "market:snapshot": "node --import tsx scripts/snapshot-catalog.ts",

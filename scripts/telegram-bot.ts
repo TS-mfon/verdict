@@ -32,7 +32,7 @@ export async function runTelegramBot({ once = true } = {}) {
   let offset = readOffset();
   do {
     const updates = await telegramApi(token, "getUpdates", {
-      offset, timeout: once ? 15 : 25, limit: 50, allowed_updates: ["message"],
+      offset, timeout: once ? 15 : 25, limit: 50, allowed_updates: ["message", "callback_query"],
     }) as TelegramUpdate[];
     for (const update of updates) {
       offset = Math.max(offset, update.update_id + 1);

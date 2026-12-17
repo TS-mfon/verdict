@@ -120,6 +120,22 @@ export type TelegramOutboxItem = {
   availableAt: number;
   receivedAt: number;
 };
+export type TelegramIntentStatus = "pending" | "processing" | "done" | "failed";
+export type TelegramIntent = {
+  id: string;
+  chatId: string;
+  owner: string;
+  marketId: string;
+  side: "Yes" | "No";
+  amount: string;
+  status: TelegramIntentStatus;
+  txHash?: string;
+  shares?: string;
+  error?: string;
+  expiresAt: number;
+  createdAt: number;
+  updatedAt: number;
+};
 
 type Table = "markets" | "withdrawals";
 type WorkRow = { data: string; progress: string };
@@ -138,6 +154,24 @@ type TelegramOutboxRow = {
 export class JournalDeploymentMismatch extends Error {
   constructor() { super("The journal belongs to another deployment"); }
 }
+
+export type VaultMigrationSummary = {
+  previousVault: string | null;
+  vault: string;
+  changed: boolean;
+  cleared: {
+    markets: number;
+    withdrawals: number;
+    marketMetadata: number;
+    marketPriceHistory: number;
+    telegramIntents: number;
+  };
+  preserved: {
+    profiles: number;
+    telegramLinks: number;
+    telegramUpdates: number;
+  };
+};
 
 export function hash32(value: string): string {
   const normalized = value.replace(/^0x/i, "").toLowerCase();
@@ -245,6 +279,27 @@ export class Journal {
           PRAGMA user_version = 4;
         `));
       }
+      if (version < 5) {
+        this.writeTransaction(() => this.db.exec(`
+          CREATE TABLE IF NOT EXISTS telegram_intents (
+            id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            market_id TEXT NOT NULL,
+            side TEXT NOT NULL,
+            amount TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+            tx_hash TEXT,
+            shares TEXT,
+            error TEXT,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS telegram_intents_owner ON telegram_intents (owner, created_at);
+          PRAGMA user_version = 5;
+        `));
+      }
     } catch (error) {
       this.db.close();
       throw error;
@@ -270,6 +325,53 @@ export class Journal {
     `).run(JSON.stringify({ vault, resolver }), vault);
     const existing = this.deployment();
     if (existing?.vault !== vault || existing.resolver !== resolver) throw new JournalDeploymentMismatch();
+  }
+
+  migrateVault(vault: string): VaultMigrationSummary {
+    if (!vault) throw new Error("Configure the Stellar vault before migrating its journal");
+    const existing = this.deployment();
+    const count = (table: string) => Number((this.db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
+    const preserved = {
+      profiles: count("profiles"),
+      telegramLinks: count("telegram_links"),
+      telegramUpdates: count("telegram_updates"),
+    };
+    if (existing?.vault === vault) {
+      return {
+        previousVault: existing.vault,
+        vault,
+        changed: false,
+        cleared: { markets: 0, withdrawals: 0, marketMetadata: 0, marketPriceHistory: 0, telegramIntents: 0 },
+        preserved,
+      };
+    }
+    let summary: VaultMigrationSummary | undefined;
+    this.writeTransaction(() => {
+      summary = {
+        previousVault: existing?.vault ?? null,
+        vault,
+        changed: true,
+        cleared: {
+          markets: count("markets"),
+          withdrawals: count("withdrawals"),
+          marketMetadata: count("market_metadata"),
+          marketPriceHistory: count("market_price_history"),
+          telegramIntents: count("telegram_intents"),
+        },
+        preserved,
+      };
+      this.db.exec(`
+        DELETE FROM markets;
+        DELETE FROM withdrawals;
+        DELETE FROM market_metadata;
+        DELETE FROM market_price_history;
+        DELETE FROM telegram_intents;
+        DELETE FROM metadata WHERE key IN ('deployment', 'stellar_cursor');
+      `);
+      this.db.prepare("INSERT INTO metadata (key, value) VALUES ('deployment', ?)")
+        .run(JSON.stringify({ vault }));
+    });
+    return summary!;
   }
 
   putTerms(termsHash: string, canonicalTerms: string): void {
@@ -504,6 +606,33 @@ export class Journal {
         available_at = ?, claim_token = NULL, lease_until = 0, last_error = ?
       WHERE update_id = ? AND claim_token = ? AND status = 'processing'
     `).run(Math.max(1, maxAttempts), retryAt, error.slice(0, 500), updateId, claimToken);
+  }
+
+  createTelegramIntent(intent: TelegramIntent): boolean {
+    const result = this.db.prepare(`
+      INSERT INTO telegram_intents
+        (id, chat_id, owner, market_id, side, amount, status, tx_hash, shares, error, expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO NOTHING
+    `).run(intent.id, intent.chatId, intent.owner, intent.marketId, intent.side, intent.amount, intent.status,
+      intent.txHash ?? null, intent.shares ?? null, intent.error ?? null, intent.expiresAt, intent.createdAt, intent.updatedAt);
+    return result.changes === 1;
+  }
+
+  getTelegramIntent(id: string): TelegramIntent | undefined {
+    const row = this.db.prepare(`
+      SELECT id, chat_id AS chatId, owner, market_id AS marketId, side, amount, status,
+        tx_hash AS txHash, shares, error, expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt
+      FROM telegram_intents WHERE id = ?
+    `).get(id) as TelegramIntent | undefined;
+    return row;
+  }
+
+  finishTelegramIntent(id: string, patch: Pick<TelegramIntent, "status" | "updatedAt"> & Partial<Pick<TelegramIntent, "txHash" | "shares" | "error">>): void {
+    this.db.prepare(`
+      UPDATE telegram_intents SET status = ?, tx_hash = COALESCE(?, tx_hash), shares = COALESCE(?, shares),
+        error = ?, updated_at = ? WHERE id = ?
+    `).run(patch.status, patch.txHash ?? null, patch.shares ?? null, patch.error?.slice(0, 500) ?? null, patch.updatedAt, id);
   }
 
   listWithdrawals(): PublicWithdrawal[] {

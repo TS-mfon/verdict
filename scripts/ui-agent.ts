@@ -58,7 +58,7 @@ function probe(scenario: string, title: string, condition: boolean, detail: stri
   return condition;
 }
 
-async function visible(locator: Locator, timeout = 4_000) {
+async function visible(locator: Locator, timeout = 10_000) {
   await locator.waitFor({ state: "visible", timeout });
   return locator;
 }

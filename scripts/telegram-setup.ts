@@ -13,7 +13,7 @@ export async function configureTelegramWebhook(options: {
   await telegramApi(options.token, "setWebhook", {
     url: webhook,
     secret_token: options.secret,
-    allowed_updates: ["message"],
+    allowed_updates: ["message", "callback_query"],
     drop_pending_updates: false,
     max_connections: 40,
   });

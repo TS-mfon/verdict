@@ -60,9 +60,58 @@ test("market openness is based on the outcome and review cutoff", () => {
 
 test("Telegram exposes a complete command center and private-chat access", async () => {
   const { TELEGRAM_COMMANDS, telegramChatAccess } = await import("../src/server/telegram.ts");
-  assert.deepEqual(TELEGRAM_COMMANDS.map(command => command.command), ["start", "markets", "market", "portfolio", "profile", "review", "link", "wake", "help"]);
+  assert.deepEqual(TELEGRAM_COMMANDS.map(command => command.command), ["start", "markets", "market", "portfolio", "profile", "review", "link", "help"]);
   assert.equal(new Set(TELEGRAM_COMMANDS.map(command => command.command)).size, TELEGRAM_COMMANDS.length);
   assert.equal(telegramChatAccess(123, "private"), true);
   assert.equal(telegramChatAccess(123, "group", ""), false);
   assert.equal(telegramChatAccess(123, "group", "123"), true);
+});
+
+test("Telegram /market without an id returns tappable market selection buttons", async () => {
+  const { commandReply } = await import("../src/server/telegram.ts");
+  const closesAt = Math.floor(Date.now() / 1_000) + 3_600;
+  const reply = await commandReply(
+    { name: "market", args: [] },
+    { update_id: 1, message: { message_id: 1, chat: { id: 7, type: "private" }, text: "/market" } },
+    {
+      origin: "https://verdict.example",
+      fetchImpl: (async () => Response.json([market("42", closesAt)])) as typeof fetch,
+    },
+  );
+  assert.match(reply!.text, /Choose a market/);
+  assert.deepEqual(reply!.buttons?.[0][0].callback_data, "m:42");
+  assert.equal(reply!.buttons?.some(row => row.some(button => button.callback_data === "m:42")), true);
+});
+
+test("Telegram callback queries edit the message and answer the callback", async () => {
+  const { handleTelegramUpdate } = await import("../src/server/telegram.ts");
+  const closesAt = Math.floor(Date.now() / 1_000) + 3_600;
+  const originalFetch = globalThis.fetch;
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {};
+    calls.push({ url, body });
+    if (url.startsWith("https://api.telegram.org/")) return Response.json({ ok: true, result: {} });
+    if (url === "https://verdict.example/api/markets") return Response.json([market("42", closesAt)]);
+    throw new Error("Unexpected request: " + url);
+  }) as typeof fetch;
+  try {
+    await handleTelegramUpdate({
+      update_id: 2,
+      callback_query: {
+        id: "callback-1",
+        data: "mp:0",
+        message: { message_id: 9, chat: { id: 7, type: "private" } },
+      },
+    }, "fixture-token", { origin: "https://verdict.example" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.ok(calls.some(call => call.url.endsWith("/answerCallbackQuery")));
+  const edit = calls.find(call => call.url.endsWith("/editMessageText"));
+  assert.ok(edit);
+  assert.equal(edit!.body.chat_id, 7);
+  assert.equal(edit!.body.message_id, 9);
+  assert.match(String(edit!.body.text), /Choose a market/);
 });

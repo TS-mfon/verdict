@@ -86,6 +86,39 @@ test("an app can bind the vault before the worker binds its resolver, and both r
   assert.throws(() => journal.bindDeployment("vault-b", "resolver-a"), /another deployment/i);
 });
 
+test("vault migration clears vault-bound state while preserving profiles, links, and queued Telegram updates", (t) => {
+  const journal = new Journal(":memory:");
+  t.after(() => journal.close());
+  journal.bindDeployment("vault-a", "resolver-a");
+  journal.saveProfile("owner-a", { username: "alice", displayName: "Alice" });
+  journal.createTelegramLink("owner-a", "link-code", 9_999_999_999);
+  journal.enqueueTelegramUpdate(41, JSON.stringify({ update_id: 41 }));
+  journal.ingest([burn], { ledger: 42 });
+  const data: MarketData = {
+    id: "7", creator: "curator", kind: "Amm", termsHash, closesAt: 500, resolvesAt: 510, resolveBy: 520, sourceTxHash: "ab".repeat(32),
+  };
+  journal.ingest([{ kind: "market", data }], { ledger: 43 });
+  journal.upsertMarketMetadata({
+    marketId: "7", source: "polymarket", sourceId: "123", question: "Q", category: "Other", yesPrice: "0.5", noPrice: "0.5", syncedAt: 100,
+  } as never);
+  journal.recordMarketPrice({ marketId: "7", observedAt: 100, yes: 0.5, no: 0.5, source: "polymarket" });
+
+  const summary = journal.migrateVault("vault-b");
+  assert.equal(summary.changed, true);
+  assert.equal(summary.previousVault, "vault-a");
+  assert.deepEqual(summary.cleared, { markets: 1, withdrawals: 1, marketMetadata: 1, marketPriceHistory: 1, telegramIntents: 0 });
+  assert.deepEqual(summary.preserved, { profiles: 1, telegramLinks: 1, telegramUpdates: 1 });
+  assert.equal(journal.listMarkets().length, 0);
+  assert.equal(journal.listWithdrawals().length, 0);
+  assert.equal(journal.listMarketMetadata().length, 0);
+  assert.equal(journal.getCursor(), undefined);
+  assert.equal(journal.getProfile("owner-a")?.username, "alice");
+  assert.equal(journal.consumeTelegramLink("link-code", "chat-1", "alice_tg"), "owner-a");
+  assert.equal(journal.enqueueTelegramUpdate(41, JSON.stringify({ update_id: 41 })), "queued");
+  journal.bindDeployment("vault-b", "resolver-b");
+  assert.equal(journal.migrateVault("vault-b").changed, false);
+});
+
 test("owner-scoped history migrates legacy withdrawals and returns only the most recent public rows", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "vault-owner-history-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

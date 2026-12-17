@@ -1,5 +1,5 @@
 use crate::{
-    accounts::{credit, debit},
+    accounts::{authorize_operator, credit, debit, with_operator_limit},
     amm,
     state::{self, add, load_market, positive, read, sub, write, zero_hash, Key, MarketState},
     Market, MarketError, MarketKind, Outcome, Position, PredictionMarket, PredictionMarketArgs,
@@ -104,24 +104,22 @@ impl PredictionMarket {
     ) -> Result<(), MarketError> {
         positive(amount)?;
         owner.require_auth();
-        let state = trading_market(&env, market_id, MarketKind::Pooled)?;
-        debit(&env, &owner, amount)?;
-        change_position(&env, owner, market_id, side, amount)?;
-        let market = Market {
-            collateral: add(state.market.collateral, amount)?,
-            ..state.market
-        };
-        let market = match side {
-            Side::Yes => Market {
-                yes_total: add(market.yes_total, amount)?,
-                ..market
-            },
-            Side::No => Market {
-                no_total: add(market.no_total, amount)?,
-                ..market
-            },
-        };
-        save(&env, market_id, &MarketState { market, ..state });
+        stake_inner(&env, owner, market_id, side, amount)
+    }
+
+    pub fn stake_for(
+        env: Env,
+        operator: Address,
+        owner: Address,
+        market_id: u64,
+        side: Side,
+        amount: i128,
+    ) -> Result<(), MarketError> {
+        positive(amount)?;
+        let grant = authorize_operator(&env, &operator, &owner)?;
+        let grant = with_operator_limit(&grant, amount)?;
+        stake_inner(&env, owner.clone(), market_id, side, amount)?;
+        write(&env, &Key::Operator(owner), &grant);
         Ok(())
     }
 
@@ -135,11 +133,23 @@ impl PredictionMarket {
     ) -> Result<i128, MarketError> {
         positive(amount)?;
         owner.require_auth();
-        let state = trading_market(&env, market_id, MarketKind::Amm)?;
-        let (market, shares) = amm::buy(&env, state.market, side, amount, min_shares)?;
-        debit(&env, &owner, amount)?;
-        change_position(&env, owner, market_id, side, shares)?;
-        save(&env, market_id, &MarketState { market, ..state });
+        buy_inner(&env, owner, market_id, side, amount, min_shares)
+    }
+
+    pub fn buy_for(
+        env: Env,
+        operator: Address,
+        owner: Address,
+        market_id: u64,
+        side: Side,
+        amount: i128,
+        min_shares: i128,
+    ) -> Result<i128, MarketError> {
+        positive(amount)?;
+        let grant = authorize_operator(&env, &operator, &owner)?;
+        let grant = with_operator_limit(&grant, amount)?;
+        let shares = buy_inner(&env, owner.clone(), market_id, side, amount, min_shares)?;
+        write(&env, &Key::Operator(owner), &grant);
         Ok(shares)
     }
 
@@ -153,12 +163,21 @@ impl PredictionMarket {
     ) -> Result<i128, MarketError> {
         positive(shares)?;
         owner.require_auth();
-        let state = trading_market(&env, market_id, MarketKind::Amm)?;
-        change_position(&env, owner.clone(), market_id, side, -shares)?;
-        let (market, amount) = amm::sell(&env, state.market, side, shares, min_amount)?;
-        credit(&env, &owner, amount)?;
-        save(&env, market_id, &MarketState { market, ..state });
-        Ok(amount)
+        sell_inner(&env, owner, market_id, side, shares, min_amount)
+    }
+
+    pub fn sell_for(
+        env: Env,
+        operator: Address,
+        owner: Address,
+        market_id: u64,
+        side: Side,
+        shares: i128,
+        min_amount: i128,
+    ) -> Result<i128, MarketError> {
+        positive(shares)?;
+        authorize_operator(&env, &operator, &owner)?;
+        sell_inner(&env, owner, market_id, side, shares, min_amount)
     }
 
     pub fn settle_market(
@@ -208,41 +227,17 @@ impl PredictionMarket {
 
     pub fn claim(env: Env, owner: Address, market_id: u64) -> Result<i128, MarketError> {
         owner.require_auth();
-        let state = load_market(&env, market_id)?;
-        let outcome = state.market.outcome(&env).ok_or(MarketError::Unsettled)?;
-        let key = Key::Position(owner.clone(), market_id);
-        let position: Position = read(&env, &key).ok_or(MarketError::NoPosition)?;
-        if position.claimed {
-            return Err(MarketError::AlreadyClaimed);
-        }
-        let (amount, payout_remainder) = match state.market.kind {
-            MarketKind::Pooled => pooled_payout(&env, &state, position.yes, position.no, outcome)?,
-            MarketKind::Amm => {
-                amm_payout(position.yes, position.no, outcome, state.payout_remainder)?
-            }
-        };
-        let market = Market {
-            collateral: sub(state.market.collateral, amount)?,
-            ..state.market
-        };
-        save(
-            &env,
-            market_id,
-            &MarketState {
-                market,
-                payout_remainder,
-            },
-        );
-        write(
-            &env,
-            &key,
-            &Position {
-                claimed: true,
-                ..position
-            },
-        );
-        credit(&env, &owner, amount)?;
-        Ok(amount)
+        claim_inner(&env, owner, market_id)
+    }
+
+    pub fn claim_for(
+        env: Env,
+        operator: Address,
+        owner: Address,
+        market_id: u64,
+    ) -> Result<i128, MarketError> {
+        authorize_operator(&env, &operator, &owner)?;
+        claim_inner(&env, owner, market_id)
     }
 
     pub fn claim_lp(env: Env, market_id: u64) -> Result<i128, MarketError> {
@@ -277,6 +272,102 @@ impl PredictionMarket {
         );
         Ok(amount)
     }
+}
+
+fn stake_inner(
+    env: &Env,
+    owner: Address,
+    market_id: u64,
+    side: Side,
+    amount: i128,
+) -> Result<(), MarketError> {
+    let state = trading_market(env, market_id, MarketKind::Pooled)?;
+    debit(env, &owner, amount)?;
+    change_position(env, owner, market_id, side, amount)?;
+    let market = Market {
+        collateral: add(state.market.collateral, amount)?,
+        ..state.market
+    };
+    let market = match side {
+        Side::Yes => Market {
+            yes_total: add(market.yes_total, amount)?,
+            ..market
+        },
+        Side::No => Market {
+            no_total: add(market.no_total, amount)?,
+            ..market
+        },
+    };
+    save(env, market_id, &MarketState { market, ..state });
+    Ok(())
+}
+
+fn buy_inner(
+    env: &Env,
+    owner: Address,
+    market_id: u64,
+    side: Side,
+    amount: i128,
+    min_shares: i128,
+) -> Result<i128, MarketError> {
+    let state = trading_market(env, market_id, MarketKind::Amm)?;
+    let (market, shares) = amm::buy(env, state.market, side, amount, min_shares)?;
+    debit(env, &owner, amount)?;
+    change_position(env, owner, market_id, side, shares)?;
+    save(env, market_id, &MarketState { market, ..state });
+    Ok(shares)
+}
+
+fn sell_inner(
+    env: &Env,
+    owner: Address,
+    market_id: u64,
+    side: Side,
+    shares: i128,
+    min_amount: i128,
+) -> Result<i128, MarketError> {
+    let state = trading_market(env, market_id, MarketKind::Amm)?;
+    change_position(env, owner.clone(), market_id, side, -shares)?;
+    let (market, amount) = amm::sell(env, state.market, side, shares, min_amount)?;
+    credit(env, &owner, amount)?;
+    save(env, market_id, &MarketState { market, ..state });
+    Ok(amount)
+}
+
+fn claim_inner(env: &Env, owner: Address, market_id: u64) -> Result<i128, MarketError> {
+    let state = load_market(env, market_id)?;
+    let outcome = state.market.outcome(env).ok_or(MarketError::Unsettled)?;
+    let key = Key::Position(owner.clone(), market_id);
+    let position: Position = read(env, &key).ok_or(MarketError::NoPosition)?;
+    if position.claimed {
+        return Err(MarketError::AlreadyClaimed);
+    }
+    let (amount, payout_remainder) = match state.market.kind {
+        MarketKind::Pooled => pooled_payout(env, &state, position.yes, position.no, outcome)?,
+        MarketKind::Amm => amm_payout(position.yes, position.no, outcome, state.payout_remainder)?,
+    };
+    let market = Market {
+        collateral: sub(state.market.collateral, amount)?,
+        ..state.market
+    };
+    save(
+        env,
+        market_id,
+        &MarketState {
+            market,
+            payout_remainder,
+        },
+    );
+    write(
+        env,
+        &key,
+        &Position {
+            claimed: true,
+            ..position
+        },
+    );
+    credit(env, &owner, amount)?;
+    Ok(amount)
 }
 
 fn trading_market(env: &Env, market_id: u64, kind: MarketKind) -> Result<MarketState, MarketError> {

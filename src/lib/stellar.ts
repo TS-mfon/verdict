@@ -137,6 +137,14 @@ export async function readContract(config: AppConfig, method: string, ...args: x
 
 export type VaultAccount = { id: bigint; balance: bigint };
 export type MarketPosition = { yes: bigint; no: bigint; claimed: boolean };
+export type OperatorGrant = {
+  operator: string;
+  perTradeLimit: bigint;
+  dailyLimit: bigint;
+  expiresAt: number;
+  windowStart: number;
+  spent: bigint;
+};
 export const emptyPosition: MarketPosition = { yes: 0n, no: 0n, claimed: false };
 
 export async function readVaultAccount(config: AppConfig, owner: string): Promise<VaultAccount> {
@@ -151,6 +159,19 @@ export async function readVaultAccount(config: AppConfig, owner: string): Promis
 export async function readPosition(config: AppConfig, owner: string, id: string): Promise<MarketPosition> {
   const raw = await readContract(config, "position", stellarAddress(owner), u64(id)) as MarketPosition | null;
   return raw ? { yes: BigInt(raw.yes), no: BigInt(raw.no), claimed: !!raw.claimed } : emptyPosition;
+}
+
+export async function readOperatorGrant(config: AppConfig, owner: string): Promise<OperatorGrant | null> {
+  const raw = await readContract(config, "operator_grant", stellarAddress(owner)) as Record<string, unknown> | null;
+  if (!raw) return null;
+  return {
+    operator: String(raw.operator),
+    perTradeLimit: BigInt(raw.per_trade_limit as bigint | number | string),
+    dailyLimit: BigInt(raw.daily_limit as bigint | number | string),
+    expiresAt: Number(raw.expires_at),
+    windowStart: Number(raw.window_start),
+    spent: BigInt(raw.spent as bigint | number | string),
+  };
 }
 
 export function signedWindowEnded(receipt: Pick<rpc.Api.GetMissingTransactionResponse, "latestLedgerCloseTime" | "oldestLedgerCloseTime">, expiresAt: number) {

@@ -4,7 +4,7 @@ import { canonicalTerms, hashTerms, type MarketTerms } from "../src/lib/terms.ts
 import type { PolymarketSnapshot } from "../src/lib/imports.ts";
 import { Journal, type MarketData } from "../src/server/journal.ts";
 import { LocalJournal, type JournalStore } from "../src/server/journal-store.ts";
-import { syncPolymarketMarkets } from "../src/server/market-sync.ts";
+import { polymarketMarketOptions, syncPolymarketMarkets } from "../src/server/market-sync.ts";
 
 const vault = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
 const now = 1_800_000_000;
@@ -129,4 +129,17 @@ test("a failed creation is reported without losing metadata refreshes for other 
   assert.equal(summary.errors.length, 1);
   assert.match(summary.errors[0].message, /\[source URL\]/);
   assert.equal((await journal.listMarketMetadata())[0].marketId, existing.id);
+});
+
+test("imported Polymarket markets default to a seeded AMM", () => {
+  const previous = process.env.POLYMARKET_AMM_SEED_USDC;
+  delete process.env.POLYMARKET_AMM_SEED_USDC;
+  try {
+    assert.deepEqual(polymarketMarketOptions(), { kind: "Amm", seed: 50_000_000n });
+    process.env.POLYMARKET_AMM_SEED_USDC = "7.5";
+    assert.deepEqual(polymarketMarketOptions(), { kind: "Amm", seed: 75_000_000n });
+  } finally {
+    if (previous === undefined) delete process.env.POLYMARKET_AMM_SEED_USDC;
+    else process.env.POLYMARKET_AMM_SEED_USDC = previous;
+  }
 });

@@ -24,6 +24,7 @@ export type AppConfig = {
   vault: string;
   curator: string;
   relay: string;
+  operator?: string;
   rpcUrl: string;
   genlayerExplorer: string;
   testFunds?: boolean;

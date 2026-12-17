@@ -5,11 +5,13 @@ export function publicConfig(): AppConfig {
   const vault = process.env.NEXT_PUBLIC_STELLAR_VAULT ?? "";
   const curator = process.env.NEXT_PUBLIC_CURATOR_ADDRESS ?? "";
   const relay = process.env.NEXT_PUBLIC_RELAYER_ADDRESS ?? "";
+  const operator = process.env.NEXT_PUBLIC_OPERATOR_ADDRESS ?? "";
   const smartAccountEnabled = process.env.NEXT_PUBLIC_SMART_ACCOUNTS === "true";
   return {
     vault: StrKey.isValidContract(vault) ? vault : "",
     curator: StrKey.isValidEd25519PublicKey(curator) ? curator : "",
     relay: StrKey.isValidEd25519PublicKey(relay) ? relay : "",
+    operator: StrKey.isValidEd25519PublicKey(operator) ? operator : "",
     rpcUrl: process.env.NEXT_PUBLIC_STELLAR_RPC_URL || TESTNET_RPC,
     testFunds: Boolean(process.env.STELLAR_TEST_USER_SECRET?.trim()),
     genlayerExplorer: process.env.GENLAYER_NETWORK === "studionet" || process.env.GENLAYER_NETWORK === "studio-dev"

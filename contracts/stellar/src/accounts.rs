@@ -1,8 +1,10 @@
 use crate::{
     state::{self, add, positive, read, touch_instance, write, Key},
-    MarketError, PredictionMarket, PredictionMarketArgs, PredictionMarketClient,
+    MarketError, OperatorGrant, PredictionMarket, PredictionMarketArgs, PredictionMarketClient,
 };
 use soroban_sdk::{contractimpl, token, Address, Env, MuxedAddress};
+
+const OPERATOR_WINDOW_SECONDS: u64 = 86_400;
 
 #[contractimpl]
 impl PredictionMarket {
@@ -71,6 +73,52 @@ impl PredictionMarket {
         token::Client::new(&env, &config.usdc).transfer(&contract, &recipient, &amount);
         Ok(())
     }
+
+    pub fn set_operator(
+        env: Env,
+        owner: Address,
+        operator: Address,
+        per_trade_limit: i128,
+        daily_limit: i128,
+        expires_at: u64,
+    ) -> Result<(), MarketError> {
+        owner.require_auth();
+        touch_instance(&env);
+        let now = env.ledger().timestamp();
+        if operator == owner
+            || per_trade_limit <= 0
+            || daily_limit <= 0
+            || per_trade_limit > daily_limit
+            || expires_at <= now
+        {
+            return Err(MarketError::InvalidOperator);
+        }
+        write(
+            &env,
+            &Key::Operator(owner),
+            &OperatorGrant {
+                operator,
+                per_trade_limit,
+                daily_limit,
+                expires_at,
+                window_start: now,
+                spent: 0,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn revoke_operator(env: Env, owner: Address) -> Result<(), MarketError> {
+        owner.require_auth();
+        touch_instance(&env);
+        env.storage().persistent().remove(&Key::Operator(owner));
+        Ok(())
+    }
+
+    pub fn operator_grant(env: Env, owner: Address) -> Option<OperatorGrant> {
+        touch_instance(&env);
+        read(&env, &Key::Operator(owner))
+    }
 }
 
 fn balance(env: &Env, owner: &Address) -> i128 {
@@ -92,4 +140,45 @@ pub(crate) fn credit(env: &Env, owner: &Address, amount: i128) -> Result<(), Mar
         write(env, &Key::Balance(owner.clone()), &funds);
     }
     Ok(())
+}
+
+pub(crate) fn authorize_operator(
+    env: &Env,
+    operator: &Address,
+    owner: &Address,
+) -> Result<OperatorGrant, MarketError> {
+    operator.require_auth();
+    touch_instance(env);
+    let mut grant: OperatorGrant =
+        read(env, &Key::Operator(owner.clone())).ok_or(MarketError::OperatorNotSet)?;
+    if grant.operator != *operator {
+        return Err(MarketError::WrongOperator);
+    }
+    let now = env.ledger().timestamp();
+    if now >= grant.expires_at {
+        return Err(MarketError::OperatorExpired);
+    }
+    let window_end = grant.window_start.saturating_add(OPERATOR_WINDOW_SECONDS);
+    if now >= window_end {
+        grant.window_start = now;
+        grant.spent = 0;
+    }
+    Ok(grant)
+}
+
+pub(crate) fn with_operator_limit(
+    grant: &OperatorGrant,
+    amount: i128,
+) -> Result<OperatorGrant, MarketError> {
+    if amount > grant.per_trade_limit {
+        return Err(MarketError::OperatorLimit);
+    }
+    let spent = add(grant.spent, amount)?;
+    if spent > grant.daily_limit {
+        return Err(MarketError::OperatorLimit);
+    }
+    Ok(OperatorGrant {
+        spent,
+        ..grant.clone()
+    })
 }

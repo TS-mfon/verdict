@@ -11,9 +11,11 @@ import {
   type PublicMarket,
   type PublicWithdrawal,
   type TelegramEnqueueState,
+  type TelegramIntent,
   type TelegramOutboxItem,
   type UserProfile,
   type VaultEvent,
+  type VaultMigrationSummary,
   type Withdrawal,
   type WithdrawalData,
   type WithdrawalProgress,
@@ -29,6 +31,7 @@ export interface JournalStore {
   close(): Promise<void>;
   bindVault(vault: string): Promise<void>;
   bindDeployment(vault: string, resolver: string): Promise<void>;
+  migrateVault(vault: string): Promise<VaultMigrationSummary>;
   putTerms(termsHash: string, canonicalTerms: string): Promise<void>;
   getTerms(termsHash: string): Promise<string | undefined>;
   getTermsMany(termsHashes: string[]): Promise<Map<string, string>>;
@@ -52,6 +55,9 @@ export interface JournalStore {
   claimTelegramUpdates(limit: number, now?: number, leaseMs?: number): Promise<TelegramOutboxItem[]>;
   completeTelegramUpdate(updateId: number, claimToken: string, now?: number): Promise<void>;
   failTelegramUpdate(updateId: number, claimToken: string, error: string, now: number, retryAt: number, maxAttempts: number): Promise<void>;
+  createTelegramIntent(intent: TelegramIntent): Promise<boolean>;
+  getTelegramIntent(id: string): Promise<TelegramIntent | undefined>;
+  finishTelegramIntent(id: string, patch: Pick<TelegramIntent, "status" | "updatedAt"> & Partial<Pick<TelegramIntent, "txHash" | "shares" | "error">>): Promise<void>;
   listWithdrawals(): Promise<PublicWithdrawal[]>;
   listWithdrawalsByOwner(owner: string, limit?: number): Promise<PublicWithdrawal[]>;
   markets(): Promise<Market[]>;
@@ -69,6 +75,7 @@ export class LocalJournal implements JournalStore {
   async close() { this.journal.close(); }
   async bindVault(vault: string) { this.journal.bindVault(vault); }
   async bindDeployment(vault: string, resolver: string) { this.journal.bindDeployment(vault, resolver); }
+  async migrateVault(vault: string) { return this.journal.migrateVault(vault); }
   async putTerms(termsHash: string, canonicalTerms: string) { this.journal.putTerms(termsHash, canonicalTerms); }
   async getTerms(termsHash: string) { return this.journal.getTerms(termsHash); }
   async getTermsMany(termsHashes: string[]) {
@@ -110,6 +117,11 @@ export class LocalJournal implements JournalStore {
   }
   async failTelegramUpdate(updateId: number, claimToken: string, error: string, now: number, retryAt: number, maxAttempts: number) {
     this.journal.failTelegramUpdate(updateId, claimToken, error, now, retryAt, maxAttempts);
+  }
+  async createTelegramIntent(intent: TelegramIntent) { return this.journal.createTelegramIntent(intent); }
+  async getTelegramIntent(id: string) { return this.journal.getTelegramIntent(id); }
+  async finishTelegramIntent(id: string, patch: Pick<TelegramIntent, "status" | "updatedAt"> & Partial<Pick<TelegramIntent, "txHash" | "shares" | "error">>) {
+    this.journal.finishTelegramIntent(id, patch);
   }
   async listWithdrawals() { return this.journal.listWithdrawals(); }
   async listWithdrawalsByOwner(owner: string, limit?: number) { return this.journal.listWithdrawalsByOwner(owner, limit); }

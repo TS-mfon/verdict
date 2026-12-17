@@ -25,6 +25,11 @@ pub enum MarketError {
     DuplicateWithdrawal = 17,
     Overflow = 18,
     BurnMismatch = 19,
+    InvalidOperator = 20,
+    OperatorNotSet = 21,
+    WrongOperator = 22,
+    OperatorExpired = 23,
+    OperatorLimit = 24,
 }
 
 #[contracttype]
@@ -89,6 +94,17 @@ pub struct Position {
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OperatorGrant {
+    pub operator: Address,
+    pub per_trade_limit: i128,
+    pub daily_limit: i128,
+    pub expires_at: u64,
+    pub window_start: u64,
+    pub spent: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Withdrawal {
     pub amount: i128,
     pub destination_domain: u32,
@@ -121,6 +137,7 @@ pub(crate) enum Key {
     Balance(Address),
     Market(u64),
     Position(Address, u64),
+    Operator(Address),
     Withdrawal(Address, BytesN<32>),
     Receipt(BytesN<32>),
 }

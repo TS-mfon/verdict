@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { ArrowRight, BadgeCheck, Camera, Check, Copy, ExternalLink, Fingerprint, Link2, Settings, Sparkles, Wallet, X } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { formatUsdc } from "../lib/amounts.ts";
+import { formatUsdc, parseUsdc } from "../lib/amounts.ts";
 import { MARKET_CATEGORIES, marketCategory } from "../lib/categories.ts";
 import { readCostBook } from "../lib/position-cost.ts";
 import { publicProfile, type PublicProfile } from "../lib/profile.ts";
 import { compactUsd, type PublicMarket } from "../lib/public.ts";
+import { i128, readOperatorGrant, stellarAddress, u64, type OperatorGrant } from "../lib/stellar.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
 import { PositionsPreview } from "./positions.tsx";
 import { getJson, shortAddress, useResource, useSession } from "./shell.tsx";
@@ -145,7 +146,7 @@ async function resizeAvatar(file: File) {
 }
 
 export function SettingsPage() {
-  const { owner, connect, walletMode, publishNotice, reportError } = useSession();
+  const { owner, connect, walletMode, config, revision, busy, transact, publishNotice, reportError } = useSession();
   const { data, error, refresh } = useProfile(owner);
   const profile = data?.profile;
   const profileLoading = !!owner && !data && !error;
@@ -157,8 +158,23 @@ export function SettingsPage() {
   const [linking, setLinking] = useState(false);
   const [link, setLink] = useState<{ url: string; code: string; expires: number }>();
   const [copied, setCopied] = useState(false);
+  const [grant, setGrant] = useState<OperatorGrant | null>();
+  const [grantLoading, setGrantLoading] = useState(false);
+  const [grantBusy, setGrantBusy] = useState(false);
+  const [grantReload, setGrantReload] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const hydratedFor = useRef("");
+
+  useEffect(() => {
+    if (!owner || !config.vault) { setGrant(null); return; }
+    let active = true;
+    setGrantLoading(true);
+    readOperatorGrant(config, owner)
+      .then(value => { if (active) setGrant(value); })
+      .catch(() => { if (active) setGrant(null); })
+      .finally(() => { if (active) setGrantLoading(false); });
+    return () => { active = false; };
+  }, [owner, config.vault, revision, grantReload]);
 
   useEffect(() => {
     if (!profile) return;
@@ -228,6 +244,37 @@ export function SettingsPage() {
     catch { window.prompt("Open this Telegram link", link.url); }
   }
 
+  async function enableOperator() {
+    if (!owner || !config.operator || grantBusy) return;
+    setGrantBusy(true);
+    try {
+      const expiresAt = Math.floor(Date.now() / 1_000) + 30 * 86_400;
+      await transact(
+        "set_operator",
+        "Telegram trading enabled",
+        stellarAddress(owner),
+        stellarAddress(config.operator),
+        i128(parseUsdc("25")),
+        i128(parseUsdc("100")),
+        u64(expiresAt),
+      );
+      setGrantReload(value => value + 1);
+    } catch { /* The session reports the wallet error. */ }
+    finally { setGrantBusy(false); }
+  }
+
+  async function revokeOperator() {
+    if (!owner || grantBusy) return;
+    setGrantBusy(true);
+    try {
+      await transact("revoke_operator", "Telegram trading revoked", stellarAddress(owner));
+      setGrantReload(value => value + 1);
+    } catch { /* The session reports the wallet error. */ }
+    finally { setGrantBusy(false); }
+  }
+
+  const grantActive = !!grant && grant.operator === config.operator && grant.expiresAt > Date.now() / 1_000;
+
   if (!owner) return <>
     <div className="page-heading"><div><span className="eyebrow">ACCOUNT</span><h1>Settings</h1><p>Your profile, Telegram connection, and account details.</p></div></div>
     <section className="empty-state"><Settings size={28} /><h2>Connect to manage settings</h2>
@@ -265,8 +312,8 @@ export function SettingsPage() {
         <section className="panel glossy telegram-card">
           <span className="eyebrow">TELEGRAM</span><h2>{profile?.linked ? "Connected" : "Link your chat"}</h2>
           <p>{profile?.linked
-            ? <>This chat can use /portfolio, /profile, /markets, and the full command center{profile.telegramUsername ? ` as @${profile.telegramUsername}` : ""}.</>
-            : "Link once, then browse markets, check positions, and get settlement alerts without opening the site."}</p>
+            ? <>This chat can browse markets, trade, collect payouts, and check positions{profile.telegramUsername ? ` as @${profile.telegramUsername}` : ""}.</>
+            : "Link once, then browse markets, trade, check positions, and get settlement alerts without opening the site."}</p>
           {profile?.linked ? <div className="linked-chat"><Check size={16} /><span>@{profile.telegramUsername ?? "private chat"}</span>
             <button type="button" className="text-link plain-button" onClick={() => void unlink()}>Unlink</button></div>
             : <button type="button" className="button primary full" disabled={linking} onClick={() => void startLink()}><Link2 size={15} /> {linking ? "Preparing link…" : "Link Telegram"}</button>}
@@ -274,6 +321,23 @@ export function SettingsPage() {
             <button type="button" className="button compact" onClick={() => void copyLink()}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Copied" : "Copy link"}</button>
             <a className="button compact" href={link.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open Telegram</a></div>}
           <small className="subtle">Codes expire in 15 minutes. Verdict never asks for a seed phrase.</small>
+        </section>
+        <section className="panel glossy telegram-card operator-card">
+          <span className="eyebrow">TELEGRAM TRADING</span><h2>{grantLoading ? "Checking access…" : grantActive ? "Trading enabled" : grant ? "Access inactive" : "Delegate trading"}</h2>
+          <p>Let Verdict’s operator place trades for this account from your linked private chat. You keep full custody: every withdrawal still requires your passkey or wallet approval.</p>
+          {config.operator ? <dl className="settings-details">
+            <div><dt>Operator</dt><dd><code>{shortAddress(config.operator)}</code></dd></div>
+            <div><dt>Per trade</dt><dd>{grant ? formatUsdc(grant.perTradeLimit) : "25"} USDC</dd></div>
+            <div><dt>Daily limit</dt><dd>{grant ? formatUsdc(grant.dailyLimit) : "100"} USDC</dd></div>
+            <div><dt>Used today</dt><dd>{grant ? formatUsdc(grant.spent) : "0"} USDC</dd></div>
+            <div><dt>Expires</dt><dd>{grant ? new Date(grant.expiresAt * 1_000).toLocaleDateString() : "30 days"}</dd></div>
+            <div><dt>Status</dt><dd>{grantLoading ? "Checking" : grantActive ? "Active" : grant ? "Expired or replaced" : "Off"}</dd></div>
+          </dl> : <p className="inline-error">Telegram trading is unavailable because the operator address is not configured.</p>}
+          {!grantActive && config.operator && <button type="button" className="button primary full" disabled={!!busy || grantBusy || grantLoading} onClick={() => void enableOperator()}>
+            <Fingerprint size={15} /> {grantBusy ? "Approve in your wallet…" : "Enable Telegram trading"}</button>}
+          {grant && <button type="button" className="button full operator-revoke" disabled={!!busy || grantBusy} onClick={() => void revokeOperator()}>
+            {grantBusy ? "Updating access…" : "Revoke Telegram trading"}</button>}
+          <small className="subtle">Approved limits: 25 USDC per trade, 100 USDC per day, 30-day expiry. The operator cannot withdraw, change signers, or settle markets.</small>
         </section>
         <section className="panel glossy">
           <span className="eyebrow">ACCOUNT</span><h2>Wallet</h2>

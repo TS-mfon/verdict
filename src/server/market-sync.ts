@@ -1,4 +1,5 @@
 import { listPolymarketMarkets, readPolymarketMarket, type PolymarketSnapshot } from "../lib/imports.ts";
+import { parseUsdc } from "../lib/amounts.ts";
 import { parseTerms } from "../lib/terms.ts";
 import type { MarketMetadata } from "../lib/market-metadata.ts";
 import { createMarketOnStellar } from "./market-creation.ts";
@@ -27,6 +28,13 @@ export type MarketSyncOptions = {
   limit?: number;
   createMissing?: boolean;
 };
+
+export function polymarketMarketOptions() {
+  const configured = process.env.POLYMARKET_AMM_SEED_USDC?.trim() || "5";
+  const seed = parseUsdc(configured);
+  if (seed <= 0n) throw new Error("POLYMARKET_AMM_SEED_USDC must be a positive USDC amount.");
+  return { kind: "Amm" as const, seed };
+}
 
 function safeMessage(error: unknown) {
   const detail = error && typeof error === "object" && "message" in error ? error.message : undefined;
@@ -61,7 +69,7 @@ export async function syncPolymarketMarkets(
   const now = dependencies.now ?? (() => Math.floor(Date.now() / 1_000));
   const list = dependencies.list ?? ((limit, at) => listPolymarketMarkets(limit, undefined, at));
   const read = dependencies.read ?? ((id, at) => readPolymarketMarket(id, undefined, at));
-  const create = dependencies.create ?? ((terms, store) => createMarketOnStellar(terms, store));
+  const create = dependencies.create ?? ((terms, store) => createMarketOnStellar(terms, store, polymarketMarketOptions()));
   const log = dependencies.log ?? console.log;
   const createMissing = options.createMissing ?? true;
   const limit = Math.min(Math.max(options.limit ?? 8, 1), 40);

@@ -91,3 +91,27 @@ test("a failed reply stays visible to the wake worker for retry", async (t) => {
   assert.equal(later.length, 1);
   assert.equal(later[0].attempts, 2);
 });
+
+test("Telegram trade intents are created once and keep their terminal state", async (t) => {
+  const store = new LocalJournal(new Journal(":memory:"));
+  t.after(() => store.close());
+  const intent = {
+    id: "chat:1:Yes:5:abcdef12",
+    chatId: "chat",
+    owner: "GOWNER",
+    marketId: "1",
+    side: "Yes" as const,
+    amount: "50000000",
+    status: "processing" as const,
+    expiresAt: 2_000,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+  };
+  assert.equal(await store.createTelegramIntent(intent), true);
+  assert.equal(await store.createTelegramIntent(intent), false);
+  await store.finishTelegramIntent(intent.id, { status: "done", txHash: "abc", shares: "90000000", updatedAt: 1_100 });
+  const saved = await store.getTelegramIntent(intent.id);
+  assert.equal(saved?.status, "done");
+  assert.equal(saved?.txHash, "abc");
+  assert.equal(saved?.shares, "90000000");
+});

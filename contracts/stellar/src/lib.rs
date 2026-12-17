@@ -6,7 +6,9 @@ mod cctp;
 mod markets;
 mod state;
 
-pub use state::{Market, MarketError, MarketKind, Outcome, Position, Side, Withdrawal};
+pub use state::{
+    Market, MarketError, MarketKind, OperatorGrant, Outcome, Position, Side, Withdrawal,
+};
 
 use soroban_sdk::{contract, contractimpl, Address, Env, Vec};
 use state::{Config, Key};

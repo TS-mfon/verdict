@@ -16,9 +16,11 @@ import {
   type PublicMarket,
   type PublicWithdrawal,
   type TelegramEnqueueState,
+  type TelegramIntent,
   type TelegramOutboxItem,
   type UserProfile,
   type VaultEvent,
+  type VaultMigrationSummary,
   type Withdrawal,
   type WithdrawalData,
   type WithdrawalProgress,
@@ -120,6 +122,22 @@ const SCHEMA = `
     last_error TEXT
   );
   CREATE INDEX IF NOT EXISTS telegram_updates_due ON telegram_updates (status, available_at);
+  CREATE TABLE IF NOT EXISTS telegram_intents (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    side TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+    tx_hash TEXT,
+    shares TEXT,
+    error TEXT,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS telegram_intents_owner ON telegram_intents (owner, created_at);
 `;
 
 function publicWithdrawal(withdrawal: Withdrawal): PublicWithdrawal {
@@ -225,6 +243,57 @@ export class PostgresJournal implements JournalStore {
         await client.query("UPDATE metadata SET value = $1::jsonb WHERE key = 'deployment'",
           [JSON.stringify({ vault, resolver })]);
       }
+    });
+  }
+
+  async migrateVault(vault: string): Promise<VaultMigrationSummary> {
+    if (!vault) throw new Error("Configure the Stellar vault before migrating its journal");
+    return this.transaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(723108671)");
+      const deploymentResult = await client.query<{ value: Deployment | string }>(
+        "SELECT value FROM metadata WHERE key = 'deployment' FOR UPDATE",
+      );
+      const stored = deploymentResult.rows[0]?.value;
+      const existing = typeof stored === "string" ? JSON.parse(stored) as Deployment : stored;
+      const count = async (table: string) => {
+        const result = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table}`);
+        return Number(result.rows[0]?.n ?? 0);
+      };
+      const preserved = {
+        profiles: await count("profiles"),
+        telegramLinks: await count("telegram_links"),
+        telegramUpdates: await count("telegram_updates"),
+      };
+      if (existing?.vault === vault) {
+        return {
+          previousVault: existing.vault,
+          vault,
+          changed: false,
+          cleared: { markets: 0, withdrawals: 0, marketMetadata: 0, marketPriceHistory: 0, telegramIntents: 0 },
+          preserved,
+        };
+      }
+      const summary: VaultMigrationSummary = {
+        previousVault: existing?.vault ?? null,
+        vault,
+        changed: true,
+        cleared: {
+          markets: await count("markets"),
+          withdrawals: await count("withdrawals"),
+          marketMetadata: await count("market_metadata"),
+          marketPriceHistory: await count("market_price_history"),
+          telegramIntents: await count("telegram_intents"),
+        },
+        preserved,
+      };
+      await client.query("DELETE FROM markets");
+      await client.query("DELETE FROM withdrawals");
+      await client.query("DELETE FROM market_metadata");
+      await client.query("DELETE FROM market_price_history");
+      await client.query("DELETE FROM telegram_intents");
+      await client.query("DELETE FROM metadata WHERE key IN ('deployment', 'stellar_cursor')");
+      await client.query("INSERT INTO metadata (key, value) VALUES ('deployment', $1::jsonb)", [JSON.stringify({ vault })]);
+      return summary;
     });
   }
 
@@ -509,6 +578,34 @@ export class PostgresJournal implements JournalStore {
         available_at = $2, claim_token = NULL, lease_until = 0, last_error = $3
       WHERE update_id = $4 AND claim_token = $5 AND status = 'processing'
     `, [Math.max(1, maxAttempts), retryAt, error.slice(0, 500), updateId, claimToken]);
+  }
+
+  async createTelegramIntent(intent: TelegramIntent): Promise<boolean> {
+    const result = await this.query(`
+      INSERT INTO telegram_intents
+        (id, chat_id, owner, market_id, side, amount, status, tx_hash, shares, error, expires_at, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      ON CONFLICT (id) DO NOTHING
+    `, [intent.id, intent.chatId, intent.owner, intent.marketId, intent.side, intent.amount, intent.status,
+      intent.txHash ?? null, intent.shares ?? null, intent.error ?? null, intent.expiresAt, intent.createdAt, intent.updatedAt]);
+    return result.rowCount === 1;
+  }
+
+  async getTelegramIntent(id: string): Promise<TelegramIntent | undefined> {
+    const result = await this.query<TelegramIntent>(`
+      SELECT id, chat_id AS "chatId", owner, market_id AS "marketId", side, amount, status,
+        tx_hash AS "txHash", shares, error, expires_at::double precision AS "expiresAt",
+        created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+      FROM telegram_intents WHERE id = $1
+    `, [id]);
+    return result.rows[0];
+  }
+
+  async finishTelegramIntent(id: string, patch: Pick<TelegramIntent, "status" | "updatedAt"> & Partial<Pick<TelegramIntent, "txHash" | "shares" | "error">>) {
+    await this.query(`
+      UPDATE telegram_intents SET status = $1, tx_hash = COALESCE($2, tx_hash), shares = COALESCE($3, shares),
+        error = $4, updated_at = $5 WHERE id = $6
+    `, [patch.status, patch.txHash ?? null, patch.shares ?? null, patch.error?.slice(0, 500) ?? null, patch.updatedAt, id]);
   }
 
   async listWithdrawals() {
