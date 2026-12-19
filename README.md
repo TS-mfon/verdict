@@ -470,16 +470,25 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 
 ## Roadmap
 
-- [ ] Implement and verify inbound CCTP deposits from Base and Arbitrum.
-- [ ] Fund and run the complete live path: verdict → settlement → claim → CCTP mint.
-- [ ] Hosted passkey acceptance test.
+### Milestone — Verified testnet release (next)
+
+- [ ] Implement and verify inbound EVM → Stellar CCTP deposits; outbound Stellar → Base and Arbitrum withdrawals already exist.
+- [ ] Complete and verify a live V2 settlement cycle: market close → GenLayer finality → `settle_market` → winner claim.
+- [ ] Complete a live CCTP withdrawal: Stellar burn → Circle attestation → destination mint on Base Sepolia or Arbitrum Sepolia.
+- [ ] Run hosted passkey acceptance tests on desktop and mobile.
+- [ ] Complete an independent security audit/review of the vault, passkey flow, worker, and CCTP path.
+- [ ] Complete production-readiness work: real USDC/mainnet deployment, monitoring, incident-response runbook, and legal/compliance review.
+
+### Later
+
+- [ ] Server-backed cost basis and portfolio analytics across devices.
+
+### Completed
+
 - [x] V2 vault with scoped operator grants, Telegram in-chat trading, and 19 seeded Polymarket AMM markets.
 - [x] Source-linked market charts and hourly price snapshots.
 - [x] Automated review → settlement path with exact close wake, lease-contention retry, and clock-boundary revert recovery inside the five-minute target.
 - [x] Catalog retention across hourly polls (24 live markets, 91 price snapshots) verified on production Postgres.
-- [ ] Server-backed cost basis and portfolio analytics across devices.
-- [ ] Independent security audit and incident-response runbook.
-- [ ] Production deployment with real USDC and operational monitoring.
 
 ## Contributing
 
