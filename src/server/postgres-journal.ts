@@ -663,14 +663,7 @@ export class PostgresJournal implements JournalStore {
   }
 
   private async query<T extends pg.QueryResultRow = Row>(text: string, values: unknown[] = []) {
-    await this.initialize();
-    const client = await this.connect();
-    try {
-      await this.setSearchPath(client, false);
-      return await client.query<T>(text, values);
-    } finally {
-      client.release();
-    }
+    return this.transaction((client) => client.query<T>(text, values));
   }
 
   private async setSearchPath(client: Client, local: boolean) {
