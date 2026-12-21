@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import type { MarketMetadata } from "../lib/market-metadata.ts";
+import type { PortfolioTrade } from "../lib/portfolio.ts";
 import {
   JournalDeploymentMismatch,
   hash32,
@@ -138,6 +139,22 @@ const SCHEMA = `
     updated_at BIGINT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS telegram_intents_owner ON telegram_intents (owner, created_at);
+  CREATE TABLE IF NOT EXISTS portfolio_trades (
+    vault TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('Yes', 'No')),
+    action TEXT NOT NULL CHECK (action IN ('Buy', 'Sell')),
+    usdc TEXT NOT NULL,
+    shares TEXT NOT NULL,
+    ledger BIGINT,
+    observed_at BIGINT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('wallet', 'passkey', 'telegram')),
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (vault, tx_hash)
+  );
+  CREATE INDEX IF NOT EXISTS portfolio_trades_owner ON portfolio_trades (vault, owner, observed_at);
 `;
 
 function publicWithdrawal(withdrawal: Withdrawal): PublicWithdrawal {
@@ -606,6 +623,41 @@ export class PostgresJournal implements JournalStore {
       UPDATE telegram_intents SET status = $1, tx_hash = COALESCE($2, tx_hash), shares = COALESCE($3, shares),
         error = $4, updated_at = $5 WHERE id = $6
     `, [patch.status, patch.txHash ?? null, patch.shares ?? null, patch.error?.slice(0, 500) ?? null, patch.updatedAt, id]);
+  }
+
+  async recordPortfolioTrade(trade: PortfolioTrade): Promise<boolean> {
+    return this.transaction(async (client) => {
+      const stored = await client.query<Row>("SELECT value FROM metadata WHERE key = 'deployment'");
+      const deployment = stored.rows[0]?.value ? object<Deployment>(stored.rows[0].value) : undefined;
+      if (deployment?.vault !== trade.vault) throw new JournalDeploymentMismatch();
+      const result = await client.query(`
+        INSERT INTO portfolio_trades
+          (vault, tx_hash, owner, market_id, side, action, usdc, shares, ledger, observed_at, source, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        ON CONFLICT (vault, tx_hash) DO NOTHING
+      `, [trade.vault, trade.txHash, trade.owner, trade.marketId, trade.side, trade.action,
+        trade.usdc, trade.shares, trade.ledger ?? null, trade.observedAt, trade.source, Math.floor(Date.now() / 1_000)]);
+      return result.rowCount === 1;
+    });
+  }
+
+  async listPortfolioTrades(owner: string, limit = 500): Promise<PortfolioTrade[]> {
+    const deployment = await this.readMetadata("deployment") as Deployment | undefined;
+    if (!deployment?.vault) return [];
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 2_000);
+    const result = await this.query<Row & { ledger?: number | null; observedAt?: number }>(`
+      SELECT tx_hash AS "txHash", owner, market_id AS "marketId", side, action, usdc, shares,
+        ledger::double precision AS ledger, observed_at::double precision AS "observedAt", source, vault
+      FROM portfolio_trades
+      WHERE vault = $1 AND owner = $2
+      ORDER BY observed_at DESC, ledger DESC, tx_hash DESC
+      LIMIT $3
+    `, [deployment.vault, owner, bounded]);
+    return result.rows.map((row) => ({
+      ...(row as unknown as PortfolioTrade),
+      ledger: row.ledger === null || row.ledger === undefined ? undefined : Number(row.ledger),
+      observedAt: Number(row.observedAt ?? 0),
+    }));
   }
 
   async listWithdrawals() {

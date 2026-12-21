@@ -9,7 +9,6 @@ import { stellarExplorer } from "../lib/config.ts";
 import { compactUsd, displayTime, priceCents, sourceLabel, type PublicMarket } from "../lib/public.ts";
 import { emptyPosition, i128, readMarket, readPosition, stellarAddress, u64, variant, type ChainMarket, type MarketPosition, type Side } from "../lib/stellar.ts";
 import { meaningfulMarketFigures, parseTradeInput, quoteTrade, type TradeAction } from "../lib/trading.ts";
-import { recordTradeCost } from "../lib/position-cost.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
 import { MarketChart } from "./charts.tsx";
 import { useResource, useSession } from "./shell.tsx";
@@ -175,8 +174,6 @@ function Ticket({ initialSide, market, chain, position }: {
       const args = [stellarAddress(owner), u64(market.id), variant(side), i128(input)];
       if (trade) await transact(action.toLowerCase(), selling ? "Sale" : "Purchase", ...args, i128(review.minimum));
       else await transact("stake", "Prediction", ...args);
-      if (trade) recordTradeCost(owner, market.id, side, action, selling ? 0n : review.pay, selling ? input : review.shares);
-      else recordTradeCost(owner, market.id, side, "Buy", review.pay, input);
       setAmount("");
       setReview(undefined);
     } catch (error) { reportError(error, "We could not complete this order."); }

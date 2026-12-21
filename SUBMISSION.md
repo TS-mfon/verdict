@@ -72,7 +72,7 @@ Instead of treating resolution as an afterthought, Verdict makes the settlement 
 | Withdrawals trapped on Stellar | Circle CCTP sends native USDC to Base Sepolia or Arbitrum Sepolia |
 | Seed phrases and fee friction | Passkey smart accounts with sponsored transactions |
 | No always-on server | Vercel serverless API + GitHub Actions workers + repository-dispatch wake-ups |
-| Trading requires a separate app | Telegram command center with scoped delegated trading |
+| Trading requires a separate app | Telegram command center with scoped delegated trading and a passkey Mini App for withdrawals |
 | Markets disappear after a refresh | Hourly Polymarket catalog sync that appends new markets and preserves old ones |
 
 **Core invariant:** publish the rules first, let the source decide, and make settlement replay-safe.
@@ -190,7 +190,8 @@ How the system pursues that:
 
 - `/positions` is a live book of glossy position cards: market artwork, current quote, shares, mark value, entry cost, P&L, return, status, and sparkline.
 - Portfolio P&L chart for marked value over time.
-- `/activity` separates trade history from CCTP withdrawal tracking, with burn and destination-mint receipts.
+- Cost basis and P&L are rebuilt from a server-backed ledger of verified Stellar trade receipts (`/api/portfolio`), so portfolio analytics follow a wallet across devices instead of living in browser storage.
+- `/activity` separates the verified trade ledger from CCTP withdrawal tracking, with trade receipts and burn / destination-mint receipts.
 
 ### 3. Portfolio and funding
 
@@ -222,16 +223,21 @@ The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). Commands:
 - `/portfolio`
 - `/profile`
 - `/review [id]`
+- `/withdraw` — opens the passkey withdrawal Mini App for smart accounts (or guides G-wallet owners to the web portfolio)
 - `/link [code]`
 
 Telegram does not ask for a seed phrase and has no user-facing `/wake` command. Messages are written to a durable Postgres outbox; the webhook replies immediately and wakes the GitHub Actions drain job as a fallback. A trader can grant a scoped operator permission for `stake_for`, `buy_for`, `sell_for`, and `claim_for`, with per-trade, rolling 24-hour, and expiry limits. The operator cannot withdraw, settle, change signers, or claim LP funds.
+
+The Telegram Mini App (`/tg/withdraw`) is the owner-authorized withdrawal path. It verifies the signed Telegram `initData` server-side against the bot token (HMAC check, 600-second freshness, private chat only), resolves the linked Verdict owner, and unlocks the passkey smart account on the user's device. The shared withdrawal form supports Stellar destinations and CCTP destinations to Base Sepolia or Arbitrum Sepolia. The passkey signs every withdrawal; the bot's delegated operator has no withdrawal authority. G-wallet owners are sent to the web portfolio because their withdrawal requires a wallet extension.
 
 ### 7. Passkey smart accounts
 
 - Passkey sign-up with a smart account.
 - Sponsored transactions through the configured relayer.
 - No seed phrase required for the passkey path.
-- Enabled in production config, but still needs a hosted acceptance test and independent review before custody use.
+- Telegram Mini App signing: one-tap passkey approval for withdrawals from the linked smart account, with a clear unlock gate and retry states.
+- Owner-only authority: the Mini App rejects a passkey that resolves to a different contract than the account linked to the Telegram chat; the bot operator cannot withdraw.
+- Enabled in production config, but still needs a hosted acceptance test inside real Telegram clients on desktop and mobile, plus independent review before custody use.
 
 ### 8. Hourly Polymarket catalog sync
 
@@ -365,7 +371,7 @@ Verdict is a **working testnet product**, not a slide deck. What currently runs:
 - **GenLayer resolution** verified live on Polymarket market `3244610`, finalized `NO` with an evidence hash. That live review used the V1 vault; no V2 settlement has executed yet because all current V2 markets remain open.
 - **Hourly Polymarket sync** running on GitHub Actions with catalog retention verified across polls.
 - **Telegram bot** live at `@verdictmarketbot`, with webhook secret enforcement, durable outbox, and Actions drain.
-- **Verification:** 163 unit/integration tests, 22 Chromium E2E tests, 8 UI-agent scenarios / 37 steps with 0 findings, 65 backend/API probes, 29 Soroban tests, 29 GenLayer tests, clean production build, 0 production dependency audit vulnerabilities.
+- **Verification:** 186 unit/integration tests, 27 Chromium E2E tests (including the Telegram Mini App withdrawal states), 8 UI-agent scenarios / 37 steps with 0 findings, 65 backend/API probes, 29 Soroban tests, 29 GenLayer tests, clean production build, 0 production dependency audit vulnerabilities.
 
 **Not yet proven:** real users, revenue, mainnet deployment, a completed live V2 settlement, a completed live CCTP withdrawal, or an independent security audit. Those are the next milestones.
 
@@ -408,8 +414,9 @@ Verdict is a **working testnet product**, not a slide deck. What currently runs:
 | AMM and pooled markets | **Implemented** | 36 live testnet markets; trading, selling, claims, and LP accounting covered by tests |
 | GenLayer resolver + automatic settlement worker | **Implemented and tested** | Finalized GenLayer review on V1; worker settlement loop and retry invariants covered by tests; live V2 settlement pending a closing market |
 | Telegram command center + scoped operator | **Implemented** | Live bot, webhook, outbox, drain job, operator grant and revocation tests |
+| Server-backed portfolio ledger | **Implemented** | Verified Stellar receipt indexing, idempotent persistence, cross-device cost basis, API + route tests |
 | Outbound CCTP withdrawals | **Implemented and fixture-tested** | Burn, attestation, destination mint, nonce/receipt checks; live end-to-end withdrawal pending |
-| Passkey smart accounts + sponsored transactions | **Implemented/opt-in** | Production config enabled; hosted acceptance test pending |
+| Passkey smart accounts + sponsored transactions + Mini App withdrawals | **Implemented/opt-in** | Production config enabled; session/unlock/fallback E2E tests; hosted Telegram client acceptance test pending |
 | Hourly Polymarket catalog sync + retention | **Implemented** | 36 live markets; retention regression tests and live Postgres verification |
 | Inbound CCTP deposits | **Planned** | EVM → Stellar one-step arrival flow |
 | Independent security audit | **Planned** | Third-party review of vault, passkey flow, worker, and CCTP path |
@@ -437,9 +444,8 @@ Verdict is a **working testnet product**, not a slide deck. What currently runs:
 ### Next 90 days
 
 - Ship inbound CCTP deposits.
-- Add server-backed cost basis and cross-device portfolio analytics.
 - Launch a curator/creator pilot with clear metrics.
-- Improve Telegram market discovery and Mini App signing flows.
+- Run hosted passkey acceptance tests for the Telegram Mini App on desktop and mobile.
 - Run structured user interviews and publish activation/retention findings.
 
 ---

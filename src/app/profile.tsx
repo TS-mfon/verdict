@@ -5,12 +5,11 @@ import { ArrowRight, BadgeCheck, Camera, Check, Copy, ExternalLink, Fingerprint,
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { formatUsdc, parseUsdc } from "../lib/amounts.ts";
 import { MARKET_CATEGORIES, marketCategory } from "../lib/categories.ts";
-import { readCostBook } from "../lib/position-cost.ts";
 import { publicProfile, type PublicProfile } from "../lib/profile.ts";
 import { compactUsd, type PublicMarket } from "../lib/public.ts";
 import { i128, readOperatorGrant, stellarAddress, u64, type OperatorGrant } from "../lib/stellar.ts";
 import { useWatchlist } from "../lib/watchlist.ts";
-import { PositionsPreview } from "./positions.tsx";
+import { PositionsPreview, usePortfolio } from "./positions.tsx";
 import { getJson, shortAddress, useResource, useSession } from "./shell.tsx";
 
 function initials(profile: PublicProfile | undefined) {
@@ -45,10 +44,9 @@ export function ProfilePage() {
   const { data, error } = useProfile(owner);
   const { data: markets } = useResource<PublicMarket[]>("/api/markets", 30_000, "verdict:market-catalog");
   const { watching, toggle } = useWatchlist();
-  const [costs, setCosts] = useState<Record<string, unknown>>({});
-  useEffect(() => { setCosts(owner ? readCostBook(owner) : {}); }, [owner]);
+  const portfolio = usePortfolio();
   const profile = data?.profile;
-  const held = new Set(Object.keys(costs));
+  const held = new Set(portfolio.trades.map(trade => trade.marketId));
   const preferred = new Set<string>();
   for (const market of markets ?? []) {
     if (held.has(market.id) || watching.has(market.id)) preferred.add(market.metadata?.category ?? marketCategory(market.metadata?.category).slug);
@@ -107,7 +105,7 @@ export function ProfilePage() {
         <section className="panel glossy">
           <span className="eyebrow">PROFILE SIGNALS</span><h2>Trader snapshot</h2>
           <dl className="profile-stats">
-            <div><dt>Tracked positions</dt><dd>{Object.keys(costs).length}</dd></div>
+            <div><dt>Tracked markets</dt><dd>{held.size}</dd></div>
             <div><dt>Watching</dt><dd>{watching.size}</dd></div>
             <div><dt>Categories</dt><dd>{preferred.size}</dd></div>
             <div><dt>Telegram</dt><dd>{profile?.linked ? "Linked" : "Not linked"}</dd></div>

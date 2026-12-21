@@ -6,8 +6,8 @@ import {
   u64, variant, type MarketKind, type Side,
 } from "../lib/stellar.ts";
 
-export type OperatorBuyResult = { kind: MarketKind; shares: bigint; txHash: string };
-export type OperatorSellResult = { amount: bigint; txHash: string };
+export type OperatorBuyResult = { kind: MarketKind; shares: bigint; txHash: string; observedAt?: number; ledger?: number };
+export type OperatorSellResult = { amount: bigint; shares: bigint; txHash: string; observedAt?: number; ledger?: number };
 export type OperatorClaimResult = { amount: bigint; txHash: string };
 
 function operatorContext() {
@@ -56,7 +56,7 @@ export async function operatorBuy(input: {
     const { receipt, txHash } = await submitOperatorCall("stake_for", [
       operatorAddress, ownerAddress, u64(input.marketId), side, i128(input.amount),
     ]);
-    return { kind: "Pooled", shares: returnAmount(receipt, input.amount), txHash };
+    return { kind: "Pooled", shares: input.amount, txHash, observedAt: receipt.createdAt, ledger: receipt.ledger };
   }
   const [selected, other] = input.side === "Yes"
     ? [chain.yesReserve, chain.noReserve] : [chain.noReserve, chain.yesReserve];
@@ -66,7 +66,7 @@ export async function operatorBuy(input: {
   const { receipt, txHash } = await submitOperatorCall("buy_for", [
     operatorAddress, ownerAddress, u64(input.marketId), side, i128(input.amount), i128(minimum),
   ]);
-  return { kind: "Amm", shares: returnAmount(receipt, quoted), txHash };
+  return { kind: "Amm", shares: returnAmount(receipt, quoted), txHash, observedAt: receipt.createdAt, ledger: receipt.ledger };
 }
 
 export async function operatorSellAll(input: {
@@ -89,7 +89,7 @@ export async function operatorSellAll(input: {
     stellarAddress(operator.publicKey()), stellarAddress(input.owner), u64(input.marketId),
     variant(input.side), i128(shares), i128(minimum),
   ]);
-  return { amount: returnAmount(receipt, quoted), txHash };
+  return { amount: returnAmount(receipt, quoted), shares, txHash, observedAt: receipt.createdAt, ledger: receipt.ledger };
 }
 
 export async function operatorClaim(input: { owner: string; marketId: string }): Promise<OperatorClaimResult> {

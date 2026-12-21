@@ -1,6 +1,6 @@
 import type { PublicMarket } from "./public.ts";
 import type { ChainMarket, MarketPosition } from "./stellar.ts";
-import type { CostBasis } from "./position-cost.ts";
+import type { CostBasis } from "./portfolio.ts";
 
 export type PositionMark = {
   value: bigint;

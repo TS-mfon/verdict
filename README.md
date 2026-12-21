@@ -55,19 +55,20 @@ Discovery follows the useful parts of Polymarket's model without imitating an or
 
 ### Positions, P&L, and activity
 
-`/positions` is a live book, not a transaction table. Each glossy position card combines the market artwork, current YES/NO quote, share count, mark value, entry cost, P&L, percentage return, status, and a sparkline. A portfolio P&L chart shows the last week of marked value. Cost basis is recorded in the browser when a trade is confirmed; older wallet activity still shows its mark value with a clear "cost basis starts with your next trade" state.
+`/positions` is a live book, not a transaction table. Each glossy position card combines the market artwork, current YES/NO quote, share count, mark value, entry cost, P&L, percentage return, status, and a sparkline. A portfolio P&L chart shows the last week of marked value. Cost basis is rebuilt from a server-backed ledger of verified Stellar trade receipts (`/api/portfolio`), so positions, P&L, and average cost follow the wallet across browsers and devices. Trades confirmed before this release (or made outside Verdict) have no recorded cost basis and still show a clear "cost basis starts with your next trade" state.
 
-`/activity` separates CCTP withdrawal tracking from the local trade-entry ledger. Withdrawal rows show the burn receipt and, when delivered, the destination mint receipt.
+`/activity` separates CCTP withdrawal tracking from the verified trade ledger. Trade rows show side, USDC amount, shares bought or sold, source (wallet, passkey, or Telegram), timestamp, and a Stellar receipt link. Withdrawal rows show the burn receipt and, when delivered, the destination mint receipt.
 
 ### Trade from Telegram
 
-The bot is a full command center, not a notification relay. Send `/start` or `/help` to see every command; typing `/` opens Telegram's menu with `/markets`, `/market`, `/portfolio`, `/profile`, `/review`, `/link`, and `/help`.
+The bot is a full command center, not a notification relay. Send `/start` or `/help` to see every command; typing `/` opens Telegram's menu with `/markets`, `/market`, `/portfolio`, `/profile`, `/review`, `/withdraw`, `/link`, and `/help`.
 
 - `/market` without an ID opens a tappable market selector. Pick a market, choose YES or NO, choose a preset amount or enter a custom USDC amount, review the quote, and confirm from the same private chat.
 - Open positions can be sold and settled winners can be collected from inline buttons on the market card.
 - Linking is one-time and chat-scoped. A linked chat cannot trade from a group, and the bot never asks for a seed phrase or private key.
 - Trades are placed through a revocable on-chain `OperatorGrant` with a 25 USDC per-trade limit, a 100 USDC rolling daily limit, and a 30-day expiry. The operator can call `stake_for`, `buy_for`, `sell_for`, and `claim_for` only; it cannot withdraw, settle markets, claim LP, change signers, or exceed the grant.
-- Withdrawals always require the account owner's wallet or passkey approval in the app. The bot can display balances and links but cannot move funds out of the vault.
+- `/withdraw` opens a Telegram Mini App (`/tg/withdraw`) for passkey smart accounts. The Mini App verifies Telegram `initData` server-side, unlocks the linked smart account with the owner's passkey, and reuses the same withdrawal form as the web app for Stellar and CCTP destinations. Every withdrawal still requires the passkey; the bot and its scoped operator can display balances and open the Mini App, but can never move funds out.
+- G-wallet accounts still approve withdrawals with their wallet extension, so `/withdraw` guides them to the web portfolio in a browser. Group chats cannot withdraw, and the Mini App never asks for a seed phrase or private key.
 - The webhook writes every update to a durable Postgres outbox, dispatches a `telegram-wake` event to GitHub Actions, and replies immediately when warm. If Vercel is cold or unavailable, the woken Actions worker drains the same outbox exactly once.
 
 ### Profile, settings, and discovery
@@ -82,7 +83,7 @@ A plain transfer to the contract without the registered ID is not credited.
 
 ### Optional passkey smart account
 
-The app includes an opt-in passkey flow with sponsored Stellar transactions through the Stellar smart-account SDK. It is disabled by default (`NEXT_PUBLIC_SMART_ACCOUNTS=false`) and is not audited for production custody.
+The app includes an opt-in passkey flow with sponsored Stellar transactions through the Stellar smart-account SDK. It is disabled by default (`NEXT_PUBLIC_SMART_ACCOUNTS=false`) and is not audited for production custody. The same smart account can sign one-tap withdrawals inside the Telegram Mini App: `POST /api/telegram/miniapp/session` verifies the signed `initData` (600-second freshness, private-chat only), binds it to the linked Verdict owner, and returns the public config. The Mini App only unlocks the exact smart-account contract linked to that Telegram chat, so a different passkey is rejected and the Telegram operator grant never includes withdrawal authority.
 
 ### GenLayer is treated as final
 
@@ -118,6 +119,8 @@ flowchart LR
     Telegram[Telegram bot on Vercel + Actions] --> API
     Telegram --> Operator[Scoped Stellar operator]
     Operator --> Vault
+    MiniApp[Telegram Mini App /tg/withdraw] --> API
+    MiniApp --> Wallet
     API --> Wake[worker-wake repository dispatch]
     API --> Terms[market-terms repository dispatch]
     API --> TG[telegram-wake repository dispatch]
@@ -380,9 +383,9 @@ npm run telegram -- --drain
 npm run telegram:setup
 ```
 
-Published commands: `/start`, `/help`, `/markets`, `/market [id]`, `/portfolio`, `/profile`, `/review [id]`, and `/link [code]`. There is no user-facing `/wake` command: the webhook and outbox wake the GitHub Actions worker automatically when a message arrives.
+Published commands: `/start`, `/help`, `/markets`, `/market [id]`, `/portfolio`, `/profile`, `/review [id]`, `/withdraw`, and `/link [code]`. There is no user-facing `/wake` command: the webhook and outbox wake the GitHub Actions worker automatically when a message arrives.
 
-The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). `telegram:setup` registers the webhook, publishes the eight-command slash menu users see when they type `/`, and sets the "Open Verdict" mini-app menu button. Private chats can browse, link, and trade after an operator grant; group chats remain deny-by-default unless their numeric IDs are added to `TELEGRAM_ALLOWED_CHAT_IDS`. The webhook verifies Telegram's `X-Telegram-Bot-Api-Secret-Token` header in constant time and caps update bodies at 64 KB.
+The live bot is [@verdictmarketbot](https://t.me/verdictmarketbot). `telegram:setup` registers the webhook, publishes the nine-command slash menu users see when they type `/`, and sets the "Open Verdict" mini-app menu button. Private chats can browse, link, and trade after an operator grant; group chats remain deny-by-default unless their numeric IDs are added to `TELEGRAM_ALLOWED_CHAT_IDS`. The webhook verifies Telegram's `X-Telegram-Bot-Api-Secret-Token` header in constant time and caps update bodies at 64 KB.
 
 Every Telegram message is first written to the shared `telegram_updates` outbox. A newly queued update dispatches a `telegram-wake` repository event to GitHub Actions and is then claimed atomically by the Vercel webhook for an immediate reply. The webhook's claimed reply means normal chat stays fast; if the webhook cold-starts, times out, or cannot deliver, the woken Actions job runs `npm run telegram -- --drain`, claims the pending row with `FOR UPDATE SKIP LOCKED` (SQLite uses an immediate transaction), and replies exactly once. Claims expire after 60 seconds, so a crashed worker is recovered automatically; failed deliveries back off and stop after six attempts. Duplicate Telegram deliveries are idempotent and never send a second reply. The Actions polling fallback remains available when no webhook secret is configured.
 
@@ -416,8 +419,8 @@ python3 -B -m unittest discover -s contracts/genlayer/tests
 | Check | Current result |
 | --- | --- |
 | TypeScript typecheck | clean |
-| Unit / integration | 163 passing |
-| Chromium E2E | 22 passing |
+| Unit / integration | 186 passing |
+| Chromium E2E | 27 passing |
 | Interactive UI agent | 8 scenarios, 37 steps, 0 findings |
 | Backend/API agent | 65 probes, 0 failed |
 | Production build | clean |
@@ -464,7 +467,8 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 - Telegram private chats work without an allowlist; group chats must be allowlisted explicitly.
 - The shared Neon credential should be rotated once more and the new URL applied to Vercel and the GitHub `DATABASE_URL` secret together. No secret was committed to Git.
 - The passkey flow needs a hosted acceptance test and an independent review before custody use.
-- Position cost basis is stored per wallet in the current browser. Clearing site storage resets P&L history for older trades; the mark value remains accurate.
+- Trade cost basis is server-backed from verified Stellar receipts and follows a wallet across devices. Only trades confirmed through Verdict are indexed; historical on-chain trades and trades from before this release have no recorded cost basis, so their mark value is shown without P&L.
+- The Telegram Mini App passkey withdrawal flow has E2E coverage for its session, unlock-gate, fallback, and retry states, but has not yet completed a hosted passkey acceptance test inside a real Telegram client on desktop and mobile.
 - Polymarket source history is fetched live and backed by hourly snapshots. There is no independent historical volume index yet.
 - StudioNext and Stellar testnet RPCs are intermittently flaky; production clients must retry idempotently.
 
@@ -481,7 +485,8 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 
 ### Later
 
-- [ ] Server-backed cost basis and portfolio analytics across devices.
+- [ ] Inbound EVM → Stellar CCTP deposits.
+- [ ] Live hosted passkey acceptance tests on desktop and mobile.
 
 ### Completed
 
@@ -489,6 +494,8 @@ Report suspected vulnerabilities through GitHub's private security advisory flow
 - [x] Source-linked market charts and hourly price snapshots.
 - [x] Automated review → settlement path with exact close wake, lease-contention retry, and clock-boundary revert recovery inside the five-minute target.
 - [x] Catalog retention across hourly polls (24 live markets, 91 price snapshots) verified on production Postgres.
+- [x] Server-backed cost basis and cross-device portfolio analytics rebuilt from verified Stellar trade receipts.
+- [x] Telegram Mini App signing and one-tap passkey withdrawals (`/withdraw` → `/tg/withdraw`), with owner-only authority enforced by the smart account.
 
 ## Contributing
 

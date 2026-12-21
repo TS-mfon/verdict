@@ -5,6 +5,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { bytes32, i128, stellarAddress, variant } from "../../src/lib/stellar.ts";
 import { ammBuy, ammSell } from "../../src/lib/amounts.ts";
+import { costBookFromTrades, sortTradesNewestFirst, type PortfolioTrade } from "../../src/lib/portfolio.ts";
 import type { PublicMarket } from "../../src/lib/public.ts";
 
 const rpcUrl = "https://rpc.stellar-markets.test";
@@ -50,6 +51,7 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
   let newMarket = false;
   let failConfirmationRelay = false;
   let lastWithdrawalHash = "";
+  const trades: PortfolioTrade[] = [];
   const ledger = new Map<string, { envelope: string; returnValue: xdr.ScVal }>();
 
   function market(): PublicMarket {
@@ -82,7 +84,17 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
     }
   }
 
-  function apply(method: string, args: unknown[]) {
+  function recordTrade(method: string, args: unknown[], txHash: string, usdc: bigint, shares: bigint) {
+    if (!["stake", "buy", "sell"].includes(method)) return;
+    const side = (args[2] as [string])[0] === "No" ? "No" : "Yes";
+    trades.push({
+      txHash, owner, marketId: String(args[1]), side, action: method === "sell" ? "Sell" : "Buy",
+      usdc: usdc.toString(), shares: shares.toString(), ledger: 100 + trades.length,
+      observedAt: Math.floor(Date.now() / 1_000), source: "wallet", vault,
+    });
+  }
+
+  function apply(method: string, args: unknown[], txHash: string) {
     if (method === "register") { id = 1n; return xdr.ScVal.scvU64(id); }
     if (method === "create_market") { newMarket = true; return xdr.ScVal.scvU64(2n); }
     if (method === "deposit") balance += BigInt(args[2] as bigint);
@@ -93,6 +105,7 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
         balance -= quantity;
         if (side === "Yes") yes += quantity;
         else no += quantity;
+        recordTrade(method, args, txHash, quantity, quantity);
       }
       if (method === "buy") {
         const shares = ammBuy(yesReserve, noReserve, quantity);
@@ -100,6 +113,7 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
         noReserve += quantity;
         balance -= quantity;
         yes += shares;
+        recordTrade(method, args, txHash, quantity, shares);
       }
       if (method === "sell") {
         const amount = ammSell(yesReserve, noReserve, quantity);
@@ -107,6 +121,7 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
         noReserve -= amount;
         balance += amount;
         yes -= quantity;
+        recordTrade(method, args, txHash, amount, quantity);
       }
     }
     if (method === "claim") { claimed = true; balance += yes; }
@@ -170,6 +185,19 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
     id: "transfer", amount: "20000000", destinationDomain: 6, sourceTxHash: lastWithdrawalHash,
     state: delivered ? "MINTED" : "BURNED", destinationTxHash: delivered ? "0x" + "19".repeat(32) : undefined,
   }] : [] }));
+  await page.route("**/api/portfolio*", route => {
+    const request = route.request();
+    const body = request.method() === "POST" ? request.postDataJSON() as { owner?: string; txHash?: string } | null : null;
+    const requested = body?.owner ?? new URL(request.url()).searchParams.get("owner") ?? "";
+    const owned = trades.filter(trade => trade.owner === requested);
+    const payload = { owner: requested, vault, trades: sortTradesNewestFirst(owned), costBook: costBookFromTrades(owned) };
+    if (request.method() === "POST") {
+      const trade = owned.find(item => item.txHash === body?.txHash);
+      if (!trade) return route.fulfill({ status: 404, json: { error: "We could not find that trade." } });
+      return route.fulfill({ json: { ...payload, trade, created: false } });
+    }
+    return route.fulfill({ json: payload });
+  });
   await page.route(rpcUrl + "/**", async route => {
     const request = route.request();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*" } });
@@ -208,7 +236,7 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
         const hash = Buffer.from(call.tx.hash()).toString("hex");
         if (!ledger.has(hash)) {
           sent.push(call.method);
-          const returnValue = apply(call.method, call.args);
+          const returnValue = apply(call.method, call.args, hash);
           seq += 1n;
           ledger.set(hash, { envelope: params.transaction, returnValue });
           if (call.method === "withdraw_cctp") {

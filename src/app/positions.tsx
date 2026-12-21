@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { formatUsdc } from "../lib/amounts.ts";
 import { marketCategory } from "../lib/categories.ts";
 import type { PricePoint } from "../lib/history.ts";
-import { costBasisFor } from "../lib/position-cost.ts";
+import type { CostBook, CostBasis, PortfolioTrade } from "../lib/portfolio.ts";
 import { markPosition, type PositionMark } from "../lib/position-value.ts";
 import { compactUsd, priceCents, type PublicMarket } from "../lib/public.ts";
 import { readMarket, readPosition, type ChainMarket, type MarketPosition } from "../lib/stellar.ts";
@@ -22,6 +22,19 @@ export type PositionRow = {
 };
 
 type PositionSnapshot = { key: string; rows: PositionRow[]; incomplete: boolean };
+export type PortfolioSnapshot = { trades: PortfolioTrade[]; costBook: CostBook };
+const EMPTY_TRADES: PortfolioTrade[] = [];
+const EMPTY_COST_BOOK: CostBook = {};
+
+export function usePortfolio() {
+  const { owner, revision } = useSession();
+  const resource = useResource<PortfolioSnapshot>(
+    owner ? "/api/portfolio?owner=" + encodeURIComponent(owner) + "&refresh=" + revision : "",
+    30_000,
+  );
+  return { trades: resource.data?.trades ?? EMPTY_TRADES, costBook: resource.data?.costBook ?? EMPTY_COST_BOOK,
+    error: resource.error, refresh: resource.refresh };
+}
 
 function signed(value: bigint | undefined, digits = true) {
   if (value === undefined) return "—";
@@ -37,6 +50,7 @@ function pnlClass(value: bigint | undefined) {
 export function usePositions() {
   const { config, owner, revision } = useSession();
   const catalog = useResource<PublicMarket[]>("/api/markets", 20_000, "verdict:market-catalog");
+  const portfolio = usePortfolio();
   const [snapshot, setSnapshot] = useState<PositionSnapshot>();
   const key = config.vault + ":" + owner;
   const marketIds = catalog.data?.map(market => market.id).join(",");
@@ -68,7 +82,7 @@ export function usePositions() {
             if (position.yes + position.no === 0n) return;
             const chain = result.value.chain && result.value.chain.termsHash === market.termsHash
               && result.value.chain.kind === market.kind ? result.value.chain : null;
-            const cost = costBasisFor(owner, id);
+            const cost: CostBasis | undefined = portfolio.costBook[id];
             const hasCost = !!cost && (BigInt(cost.yesCost) > 0n || BigInt(cost.noCost) > 0n);
             fresh.push({ market, position, chain, hasCost, mark: markPosition(market, chain, position, cost) });
           });
@@ -89,10 +103,11 @@ export function usePositions() {
     void readAll();
     const timer = setInterval(readAll, 25_000);
     return () => { active = false; clearInterval(timer); };
-  }, [catalog.data, config, key, marketIds, owner, revision]);
+  }, [catalog.data, config, key, marketIds, owner, portfolio.costBook, revision]);
 
   const current = snapshot?.key === key ? snapshot : undefined;
-  return { ...catalog, positions: current?.rows ?? [], incomplete: current?.incomplete ?? false, loaded: !!current };
+  return { ...catalog, positions: current?.rows ?? [], incomplete: current?.incomplete ?? false, loaded: !!current,
+    portfolioError: portfolio.error, refreshPortfolio: portfolio.refresh };
 }
 
 function usePortfolioHistory(rows: PositionRow[], range = "1W") {
@@ -194,7 +209,7 @@ export function PositionsGrid({ rows, histories }: { rows: PositionRow[]; histor
 
 export function PositionsPage() {
   const { owner, connect, account, walletMode } = useSession();
-  const { positions, loaded, incomplete, error, refresh } = usePositions();
+  const { positions, loaded, incomplete, error, refresh, portfolioError, refreshPortfolio } = usePositions();
   const histories = usePortfolioHistory(positions);
   const [filter, setFilter] = useState<"All" | "Open" | "Settled">("All");
   const known = positions.filter(row => row.mark.pnl !== undefined);
@@ -220,6 +235,7 @@ export function PositionsPage() {
       <div className="portfolio-heading-actions"><Link className="button" href="/portfolio"><Wallet size={15} /> Portfolio</Link>
         <Link className="button" href="/activity">Activity <ArrowRight size={15} /></Link></div></div>
     {error && <p className="inline-error" role="alert">{error} <button className="text-link plain-button" onClick={refresh}>Try again</button></p>}
+    {portfolioError && <p className="inline-error" role="alert">{portfolioError} <button className="text-link plain-button" onClick={refreshPortfolio}>Try again</button></p>}
     {incomplete && <p className="subtle">Some positions are still syncing from Stellar. We’ll retry automatically.</p>}
     <section className="pnl-hero glossy">
       <div className="pnl-hero-copy">
@@ -236,7 +252,7 @@ export function PositionsPage() {
     </section>
     <section className="panel pnl-chart-panel glossy">
       <div className="section-head"><div><span className="eyebrow">PERFORMANCE</span><h2>{allCostKnown ? "P&L over the last week" : "Position value over the last week"}</h2></div>
-        <span className="subtle">Cost basis stays in this browser</span></div>
+        <span className="subtle">Cost basis synced from verified Stellar trades</span></div>
       <ValueChart points={series} label={allCostKnown ? "P&L" : "Value"} format={value => (allCostKnown ? (value >= 0 ? "+" : "-") : "") + "$" + Math.abs(value).toFixed(2)} />
     </section>
     <div className="board-toolbar position-toolbar"><div className="filters" aria-label="Filter positions">

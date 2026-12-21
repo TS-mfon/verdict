@@ -4,19 +4,17 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowDownLeft, ArrowUpRight, Fingerprint, Link2, Settings, Wallet } from "lucide-react";
 import { useRef, useState } from "react";
-import { scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
+import { scValToNative } from "@stellar/stellar-sdk";
 import { formatUsdc } from "../lib/amounts.ts";
-import { quoteCrossChainWithdrawal } from "../lib/cashout.ts";
 import { CCTP_ROUTES, stellarExplorer } from "../lib/config.ts";
 import { type PublicWithdrawal } from "../lib/public.ts";
-import { bytes32, i128, muxedDepositAddress, readContract, remoteEvmRecipient, stellarAddress, toHex, verifyMuxedDeposit } from "../lib/stellar.ts";
+import { i128, muxedDepositAddress, readContract, stellarAddress, verifyMuxedDeposit } from "../lib/stellar.ts";
 import { parseTradeInput } from "../lib/trading.ts";
-import { connectPayoutWallet } from "../lib/wallet.ts";
 import { ensureTestWallet } from "../lib/test-funds.ts";
-import { shortAddress, useResource, useSession } from "./shell.tsx";
+import { useResource, useSession } from "./shell.tsx";
 import { PositionsPreview } from "./positions.tsx";
+import { PayoutForm } from "./payout-form.tsx";
 
-type CashoutQuote = ReturnType<typeof quoteCrossChainWithdrawal>;
 type FundingView = "overview" | "add" | "withdraw";
 
 function usePaymentAddress() {
@@ -94,135 +92,6 @@ function DepositForm({ recipient }: { recipient?: string }) {
   </div>;
 }
 
-function PayoutForm({ balance }: { balance: bigint }) {
-  const { config, owner, isActiveOwner, transact, busy, publishNotice, reportError } = useSession();
-  const [domain, setDomain] = useState(27);
-  const [recipient, setRecipient] = useState("");
-  const [manual, setManual] = useState(false);
-  const [amount, setAmount] = useState("");
-  const [review, setReview] = useState<{ address: string; quote: CashoutQuote }>();
-  const [working, setWorking] = useState(false);
-  const request = useRef(false);
-  const local = domain === 27;
-  const fee = useResource<{ basisPoints: string }>(local ? "" : "/api/payout-fee?destination=" + domain, 30_000);
-  const units = parseTradeInput(amount);
-  const target = local && !recipient.trim() ? owner : recipient.trim();
-  const route = CCTP_ROUTES.find(item => item.domain === domain);
-  const routeName = local ? "Stellar" : route?.label.replace(" Sepolia", "") ?? "";
-  let quote: CashoutQuote | undefined;
-  let quoteError = "";
-  if (units > 0n) {
-    try {
-      if (local) quote = { burn: units, remainder: 0n, maxFee: 0n, receiveAtLeast: units };
-      else if (fee.data && !fee.error) quote = quoteCrossChainWithdrawal(units, fee.data.basisPoints);
-    } catch (error) { quoteError = error instanceof Error ? error.message : "This amount is too small to send."; }
-  }
-
-  async function linkWallet() {
-    if (request.current) return;
-    request.current = true;
-    setWorking(true);
-    try {
-      const address = await connectPayoutWallet();
-      if (!isActiveOwner(owner)) return;
-      setRecipient(address);
-      setManual(false);
-      setReview(undefined);
-    } catch (error) {
-      if (isActiveOwner(owner)) reportError(error, "We could not connect this wallet.");
-    } finally { request.current = false; setWorking(false); }
-  }
-
-  function reviewPayout() {
-    if (!quote || !target || quote.burn > balance) return;
-    try {
-      if (local) {
-        if (!StrKey.isValidEd25519PublicKey(target) && !StrKey.isValidContract(target)) throw new Error("Enter a valid Stellar wallet address.");
-        if (target === config.vault) throw new Error("Enter a wallet address outside the vault.");
-      } else remoteEvmRecipient(target);
-      setReview({ address: target, quote });
-    } catch { publishNotice({ message: "Check your destination wallet and try again.", error: true }); }
-  }
-
-  async function withdraw() {
-    if (!review || request.current) return;
-    const { address, quote: approval } = review;
-    if (!local && (!quote || quote.maxFee !== approval.maxFee)) {
-      setReview(undefined);
-      publishNotice({ message: quote ? "The delivery fee changed. Review the new quote." : "The delivery fee is unavailable. Try the quote again.", error: true });
-      return;
-    }
-    request.current = true;
-    setWorking(true);
-    try {
-      const payer = stellarAddress(owner);
-      if (local) await transact("withdraw_stellar", "Withdrawal", payer, stellarAddress(address), i128(approval.burn));
-      else {
-        const pendingKey = ["stellar-cashout", config.vault, owner, domain, address.toLowerCase(), approval.burn].join(":");
-        const existing = localStorage.getItem(pendingKey);
-        const id = existing ? JSON.parse(existing)?.id as unknown : toHex(crypto.getRandomValues(new Uint8Array(32)));
-        if (typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)) throw new Error("Check Activity before retrying this withdrawal.");
-        const withdrawalId = bytes32(id);
-        const sent = existing && await readContract(config, "withdrawal", payer, withdrawalId);
-        if (!isActiveOwner(owner)) return;
-        if (sent) {
-          publishNotice({ message: "Your withdrawal is already on its way. Follow it in Activity." });
-        } else {
-          if (!existing) localStorage.setItem(pendingKey, JSON.stringify({ id }));
-          await transact("withdraw_cctp", "Withdrawal request", payer, withdrawalId, i128(approval.burn),
-            xdr.ScVal.scvU32(domain), remoteEvmRecipient(address), i128(approval.maxFee));
-        }
-        localStorage.removeItem(pendingKey);
-      }
-      setAmount("");
-      setReview(undefined);
-    } catch (error) {
-      if (isActiveOwner(owner)) reportError(error, "We could not complete this withdrawal.");
-    } finally { request.current = false; setWorking(false); }
-  }
-
-  const tooMuch = !!quote && quote.burn > balance;
-  return <div className="form-grid">
-    {!review && <>
-      <label>Send to<select value={domain} disabled={working || !!busy}
-        onChange={event => { setDomain(Number(event.target.value)); setRecipient(""); setManual(false); }}>
-        <option value={27}>My connected wallet</option>
-        {CCTP_ROUTES.map(item => <option key={item.domain} value={item.domain}>{item.label.replace(" Sepolia", "")} wallet</option>)}
-      </select></label>
-      {!local && <div className="recipient-select">
-        <button className="button" disabled={working || !!busy} onClick={() => void linkWallet()}>
-          <Wallet size={16} /> {recipient && !manual ? "Wallet " + shortAddress(recipient) : "Connect payout wallet"}
-        </button>
-      </div>}
-      <details open={manual} onToggle={event => setManual(event.currentTarget.open)}>
-        <summary>Other options</summary>
-        <label>Use another wallet address<input value={recipient} placeholder={local ? "Stellar address" : routeName + " address"}
-          disabled={working || !!busy} onChange={event => setRecipient(event.target.value)} /></label>
-      </details>
-      <label>Amount in USDC<input value={amount} placeholder="0.00" inputMode="decimal" disabled={working || !!busy}
-        onChange={event => setAmount(event.target.value)} /></label>
-      {!local && <p className="subtle">Cross-chain withdrawals start at 1 USDC.</p>}
-      <button className="text-link plain-button" disabled={working || !!busy} onClick={() => setAmount(formatUsdc(balance))}>Use available balance</button>
-      {!local && fee.error && <p className="inline-error">{fee.error} <button className="text-link plain-button" onClick={fee.refresh}>Try again</button></p>}
-      {!local && !fee.data && !fee.error && <p className="subtle" role="status">Checking delivery cost…</p>}
-      {quoteError && <p className="inline-error">{quoteError}</p>}
-      {tooMuch && <p className="inline-error">This amount exceeds your available balance.</p>}
-      <button className="button primary full" disabled={!!busy || working || !target || !quote || tooMuch} onClick={reviewPayout}>Review withdrawal</button>
-    </>}
-    {review && <>
-      <dl className="ticket-summary">
-        <div><dt>Deliver to</dt><dd>{local && review.address === owner ? "My wallet" : routeName + " wallet " + shortAddress(review.address)}</dd></div>
-        <div><dt>Amount sent</dt><dd>{formatUsdc(review.quote.burn)} USDC</dd></div>
-        {!local && <div><dt>Delivery fee up to</dt><dd>{formatUsdc(review.quote.maxFee)} USDC</dd></div>}
-        <div className="ticket-payout"><dt>{local ? "You receive" : "You receive at least"}</dt><dd>{formatUsdc(review.quote.receiveAtLeast)} USDC</dd></div>
-        {review.quote.remainder > 0n && <div><dt>Stays in your balance</dt><dd>{formatUsdc(review.quote.remainder)} USDC</dd></div>}
-      </dl>
-      <button className="button primary full" disabled={!!busy || working} onClick={() => void withdraw()}>Confirm withdrawal</button>
-      <button className="text-link plain-button" disabled={working} onClick={() => setReview(undefined)}>Edit withdrawal</button>
-    </>}
-  </div>;
-}
-
 const withdrawalStatus: Record<string, string> = {
   BURNED: "Sent from Stellar",
   ATTESTED: "Preparing delivery",
@@ -255,7 +124,7 @@ export function Withdrawals() {
 export function Portfolio({ initialView }: { initialView: FundingView }) {
   const router = useRouter();
   const { config, owner, walletMode, account, accountError, busy, connect, connectPasskey, passkeyAvailable, disconnect,
-    isActiveOwner, publishNotice, reportError } = useSession();
+    isActiveOwner, publishNotice, reportError, transact } = useSession();
   const [link, setLink] = useState<{ owner: string; vault: string; url: string }>();
   const [sharing, setSharing] = useState(false);
   const shareInProgress = useRef(false);
@@ -331,7 +200,9 @@ export function Portfolio({ initialView }: { initialView: FundingView }) {
       </section>}
       {initialView === "withdraw" && account && <section className="panel funding-form">
         <div className="funding-heading"><h2>Withdraw funds</h2><button type="button" className="text-link plain-button" onClick={showOverview}>Overview</button></div>
-        <PayoutForm key={owner + ":" + config.vault} balance={account.balance} />
+        <PayoutForm key={owner + ":" + config.vault} config={config} owner={owner} balance={account.balance} busy={busy}
+          transact={transact} isActiveOwner={isActiveOwner} publishNotice={publishNotice} reportError={reportError}
+          defaultRecipientToOwner={walletMode === "extension"} restrictLocalRecipientToWallet={walletMode === "passkey"} />
       </section>}
       <PositionsPreview />
     </>}

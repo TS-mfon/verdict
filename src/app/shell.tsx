@@ -10,6 +10,7 @@ import { connectPasskey as connectPasskeyWallet, createPasskey as createPasskeyW
   passkeySupported, rememberWalletMode, storedWalletMode } from "../lib/passkey.ts";
 import { readVaultAccount, type VaultAccount } from "../lib/stellar.ts";
 import { connectWallet, existingWallet, WalletAccountChangedError, walletOperation, type WalletRecorder } from "../lib/wallet.ts";
+import { isTradeMethod, syncTradeToServer } from "../lib/portfolio-client.ts";
 import { requestWorkerWake } from "../lib/wake.ts";
 
 export async function getJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -116,7 +117,7 @@ export function shortAddress(address: string) {
 export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
-  const immersive = path === "/";
+  const immersive = path === "/" || path.startsWith("/tg");
   const configResource = useResource<AppConfig>("/api/config");
   const config = configResource.data ?? defaults;
   const [owner, setOwner] = useState("");
@@ -263,6 +264,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     try {
       if (!isActiveOwner(owner)) throw new Error("Connect your account and review your request again.");
       const receipt = await walletOperation(config, owner, method, args, record, status => setBusy(stages[status]));
+      if (isTradeMethod(method)) void syncTradeToServer(owner, receipt.txHash);
       setRevision(value => value + 1);
       setNotice({ message: label + " confirmed.", tx: receipt.txHash });
       void requestWorkerWake(method);

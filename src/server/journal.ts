@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { MarketMetadata } from "../lib/market-metadata.ts";
+import type { PortfolioSource, PortfolioTrade } from "../lib/portfolio.ts";
 
 export type Outcome = "YES" | "NO" | "VOID";
 export type Cursor = { ledger: number; cursor?: string };
@@ -300,6 +301,28 @@ export class Journal {
           );
           CREATE INDEX IF NOT EXISTS telegram_intents_owner ON telegram_intents (owner, created_at);
           PRAGMA user_version = 5;
+        `));
+      }
+      if (version < 6) {
+        this.writeTransaction(() => this.db.exec(`
+          CREATE TABLE IF NOT EXISTS portfolio_trades (
+            vault TEXT NOT NULL,
+            tx_hash TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            market_id TEXT NOT NULL,
+            side TEXT NOT NULL CHECK (side IN ('Yes', 'No')),
+            action TEXT NOT NULL CHECK (action IN ('Buy', 'Sell')),
+            usdc TEXT NOT NULL,
+            shares TEXT NOT NULL,
+            ledger INTEGER,
+            observed_at INTEGER NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('wallet', 'passkey', 'telegram')),
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (vault, tx_hash)
+          );
+          CREATE INDEX IF NOT EXISTS portfolio_trades_owner
+            ON portfolio_trades (vault, owner, observed_at);
+          PRAGMA user_version = 6;
         `));
       }
     } catch (error) {
@@ -635,6 +658,39 @@ export class Journal {
       UPDATE telegram_intents SET status = ?, tx_hash = COALESCE(?, tx_hash), shares = COALESCE(?, shares),
         error = ?, updated_at = ? WHERE id = ?
     `).run(patch.status, patch.txHash ?? null, patch.shares ?? null, patch.error?.slice(0, 500) ?? null, patch.updatedAt, id);
+  }
+
+  recordPortfolioTrade(trade: PortfolioTrade): boolean {
+    const deployment = this.deployment();
+    if (!deployment) throw new JournalDeploymentMismatch();
+    if (deployment.vault !== trade.vault) throw new JournalDeploymentMismatch();
+    const result = this.db.prepare(`
+      INSERT INTO portfolio_trades
+        (vault, tx_hash, owner, market_id, side, action, usdc, shares, ledger, observed_at, source, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(vault, tx_hash) DO NOTHING
+    `).run(trade.vault, trade.txHash, trade.owner, trade.marketId, trade.side, trade.action,
+      trade.usdc, trade.shares, trade.ledger ?? null, trade.observedAt, trade.source, Math.floor(Date.now() / 1_000));
+    return result.changes === 1;
+  }
+
+  listPortfolioTrades(owner: string, limit = 500): PortfolioTrade[] {
+    const deployment = this.deployment();
+    if (!deployment) return [];
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 2_000);
+    const rows = this.db.prepare(`
+      SELECT tx_hash AS txHash, owner, market_id AS marketId, side, action, usdc, shares,
+        ledger, observed_at AS observedAt, source, vault
+      FROM portfolio_trades
+      WHERE vault = ? AND owner = ?
+      ORDER BY observed_at DESC, ledger DESC, tx_hash DESC
+      LIMIT ?
+    `).all(deployment.vault, owner, bounded) as Array<PortfolioTrade & { source: PortfolioSource }>;
+    return rows.map((row) => ({
+      ...row,
+      ledger: row.ledger === null ? undefined : row.ledger,
+      source: row.source,
+    }));
   }
 
   listWithdrawals(): PublicWithdrawal[] {

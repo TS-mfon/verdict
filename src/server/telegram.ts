@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Address } from "@stellar/stellar-sdk";
+import { Address, StrKey } from "@stellar/stellar-sdk";
 import { formatUsdc, parseUsdc } from "../lib/amounts.ts";
 import type { AppConfig } from "../lib/config.ts";
 import { publicConfig } from "../lib/server-config.ts";
@@ -11,6 +11,7 @@ import {
 import { meaningfulMarketFigures, quoteTrade } from "../lib/trading.ts";
 import { bindSharedVault, sharedJournal } from "./shared-journal.ts";
 import { operatorBuy, operatorClaim, operatorSellAll } from "./operator-trading.ts";
+import { recordOperatorTrade } from "./portfolio-sync.ts";
 import type { JournalStore } from "./journal-store.ts";
 import type { TelegramIntent, UserProfile } from "./journal.ts";
 
@@ -31,11 +32,12 @@ export type TelegramUpdate = {
       text?: string;
     };
     data?: string;
+    chat_instance?: string;
   };
 };
 
 export type Command = { name: string; args: string[] };
-export type TelegramButton = { text: string; url?: string; callback_data?: string };
+export type TelegramButton = { text: string; url?: string; callback_data?: string; web_app?: { url: string } };
 export type Reply = { text: string; buttons?: TelegramButton[][] };
 export type CommandReply = { reply?: Reply; allowlisted: boolean };
 
@@ -46,6 +48,7 @@ export const TELEGRAM_COMMANDS = [
   { command: "portfolio", description: "Balance and positions for a linked wallet" },
   { command: "profile", description: "Your linked Verdict profile" },
   { command: "review", description: "GenLayer review and settlement state" },
+  { command: "withdraw", description: "One-tap passkey withdrawal in the Mini App" },
   { command: "link", description: "Finish linking Telegram from Settings" },
   { command: "help", description: "Show the command center" },
 ] as const;
@@ -412,6 +415,10 @@ async function executeBuy(origin: string, chatId: number, id: string, sideCode: 
   }
   try {
     const result = await operatorBuy({ owner: access.profile.owner, marketId: id, side, amount });
+    await recordOperatorTrade(access.journal, {
+      owner: access.profile.owner, marketId: id, side, action: "Buy", usdc: amount, shares: result.shares,
+      txHash: result.txHash, observedAt: result.observedAt, ledger: result.ledger,
+    });
     await access.journal.finishTelegramIntent(intentId, {
       status: "done",
       txHash: result.txHash,
@@ -460,6 +467,10 @@ async function executeSellAll(origin: string, chatId: number, id: string, sideCo
   if (!access.ok) return access.reply;
   try {
     const result = await operatorSellAll({ owner: access.profile.owner, marketId: id, side });
+    await recordOperatorTrade(access.journal, {
+      owner: access.profile.owner, marketId: id, side, action: "Sell", usdc: result.amount, shares: result.shares,
+      txHash: result.txHash, observedAt: result.observedAt, ledger: result.ledger,
+    });
     return {
       text: `<b>Position sold</b>\n\nSold all ${side} shares for <b>${formatUsdc(result.amount)} USDC</b>.\nTransaction: <code>${escape(shortTx(result.txHash))}</code>`,
       buttons: [[{ text: "Back to market", callback_data: `m:${id}` }], [{ text: "Open portfolio", url: origin + "/portfolio" }]],
@@ -508,7 +519,54 @@ async function portfolioReply(origin: string, fetchImpl: typeof fetch, address: 
   }
   return {
     text: `<b>Portfolio</b>\n<code>${escape(address)}</code>\n\nAvailable: <b>${formatUsdc(account.balance)} USDC</b>\nAccount #${account.id || "not registered"}\n\n${lines.length ? lines.join("\n") : "No open positions found."}`,
-    buttons: [[{ text: "Open portfolio", url: origin + "/portfolio" }], [{ text: "Positions and P&L", url: origin + "/positions" }]],
+    buttons: withdrawButtons(origin, address).concat([[{ text: "Positions and P&L", url: origin + "/positions" }]]),
+  };
+}
+
+function withdrawButtons(origin: string, address: string): TelegramButton[][] {
+  if (StrKey.isValidContract(address)) {
+    return [
+      [{ text: "Withdraw with passkey", web_app: { url: origin + "/tg/withdraw" } }],
+      [{ text: "Open portfolio", url: origin + "/portfolio?view=withdraw" }],
+    ];
+  }
+  return [[{ text: "Open portfolio", url: origin + "/portfolio?view=withdraw" }]];
+}
+
+async function withdrawReply(origin: string, chatId: number, chatType: string): Promise<Reply> {
+  if (chatType !== "private") {
+    return { text: "Withdrawals are only available in a private chat with Verdict." };
+  }
+  const journal = await profileStore();
+  const profile = journal ? await journal.getProfileByTelegram(String(chatId)) : undefined;
+  if (!journal || !profile) {
+    return {
+      text: "This chat is not linked yet. Open Settings, connect Telegram, then tap the link.",
+      buttons: [[{ text: "Open settings", url: origin + "/settings" }]],
+    };
+  }
+  const config = publicConfig();
+  if (!config.vault) return { text: "The Stellar vault is not configured on this deployment." };
+  const account = await readVaultAccount(config, profile.owner).catch(() => undefined);
+  const balance = account ? `<b>${formatUsdc(account.balance)} USDC</b>` : "temporarily unavailable";
+  if (StrKey.isValidContract(profile.owner)) {
+    const enabled = config.smartAccount?.enabled;
+    const text = `<b>Withdraw from your vault</b>\n\nAvailable: ${balance}\nAccount: <code>${escape(profile.owner)}</code>\n\nOpen the Mini App to withdraw to a Stellar wallet or another chain with a one-tap passkey approval. No seed phrase is needed, and withdrawals always require your passkey.`;
+    if (!enabled) {
+      return {
+        text: `<b>Withdraw from your vault</b>\n\nAvailable: ${balance}\nAccount: <code>${escape(profile.owner)}</code>\n\nPasskey withdrawals are not enabled on this deployment. Open the portfolio to withdraw with your wallet.`,
+        buttons: [[{ text: "Open portfolio", url: origin + "/portfolio?view=withdraw" }]],
+      };
+    }
+    return {
+      text,
+      buttons: [[{ text: "Withdraw with passkey", web_app: { url: origin + "/tg/withdraw" } }],
+        [{ text: "Open portfolio", url: origin + "/portfolio?view=withdraw" }]],
+    };
+  }
+  return {
+    text: `<b>Withdraw from your vault</b>\n\nAvailable: ${balance}\nAccount: <code>${escape(profile.owner)}</code>\n\nThis account is a Stellar wallet. Open the portfolio to approve the withdrawal with your wallet. One-tap passkey withdrawals apply to passkey smart accounts.`,
+    buttons: [[{ text: "Open portfolio", url: origin + "/portfolio?view=withdraw" }]],
   };
 }
 
@@ -556,7 +614,9 @@ export async function commandReply(command: Command, update: TelegramUpdate, opt
         const profile = await journal?.getProfile(owner);
         return {
           text: `<b>Telegram linked.</b>\n\nYour private chat is now connected to <code>${escape(owner)}</code>${profile?.username ? ` (@${escape(profile.username)})` : ""}.\n\nTry /market to trade or /portfolio to check your balance.`,
-          buttons: [[{ text: "Open profile", url: origin + "/profile" }], [{ text: "Enable Telegram trading", url: origin + "/settings" }]],
+          buttons: [[{ text: "Open profile", url: origin + "/profile" }],
+            StrKey.isValidContract(owner) ? [{ text: "Withdraw with passkey", web_app: { url: origin + "/tg/withdraw" } }]
+              : [{ text: "Enable Telegram trading", url: origin + "/settings" }]],
         };
       }
       return helpReply(origin);
@@ -595,6 +655,11 @@ export async function commandReply(command: Command, update: TelegramUpdate, opt
       return { text: `<b>Telegram linked.</b>\n<code>${escape(owner)}</code>\n\nTry /market or /portfolio.`, buttons: [[{ text: "Open profile", url: origin + "/profile" }]] };
     }
     case "review": return reviewReply(origin, fetchImpl, command.args[0] ?? "");
+    case "withdraw": {
+      const chat = update.message?.chat;
+      if (!chat) return { text: "Open /withdraw in a private chat with Verdict." };
+      return withdrawReply(origin, chat.id, chat.type);
+    }
     default: return { text: `Unknown command /${command.name}. Try /help.` };
   }
 }

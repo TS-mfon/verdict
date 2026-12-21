@@ -72,8 +72,8 @@ export async function connectPasskey(config: AppConfig): Promise<PasskeySession>
   return { owner: result.contractId, mode: "passkey" };
 }
 
-export async function existingPasskey(config: AppConfig): Promise<string> {
-  if (!passkeySupported(config) || storedWalletMode() !== "passkey") return "";
+export async function existingPasskey(config: AppConfig, requireRemembered = true): Promise<string> {
+  if (!passkeySupported(config) || (requireRemembered && storedWalletMode() !== "passkey")) return "";
   try {
     const kit = await getKit(config);
     const result = await kit.connectWallet();
@@ -81,6 +81,34 @@ export async function existingPasskey(config: AppConfig): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/**
+ * Mini Apps run in a fresh WebView, so the browser's wallet-mode preference
+ * may be missing even though the passkey exists. Unlock the exact smart
+ * account linked to the Telegram chat; a different passkey is never accepted
+ * because withdrawals must remain owner-authorized.
+ */
+export async function unlockPasskeyForOwner(config: AppConfig, owner: string): Promise<string> {
+  if (!passkeySupported(config)) throw new Error("This device does not support passkeys. Open Verdict in a browser to withdraw.");
+  if (!StrKey.isValidContract(owner)) throw new Error("This account is not a passkey smart account.");
+  const kit = await getKit(config);
+  if (kit.contractId === owner) {
+    rememberWalletMode("passkey");
+    return owner;
+  }
+  let result = await kit.connectWallet();
+  if (!result || result.contractId !== owner) {
+    if (result) await kit.disconnect().catch(() => {});
+    result = await kit.connectWallet({ prompt: true });
+  }
+  if (!result || !StrKey.isValidContract(result.contractId)) throw new Error("No passkey account was selected.");
+  if (result.contractId !== owner) {
+    await kit.disconnect().catch(() => {});
+    throw new Error("That passkey belongs to a different Verdict account. Use the passkey linked to this Telegram chat.");
+  }
+  rememberWalletMode("passkey");
+  return result.contractId;
 }
 
 export async function disconnectPasskey(config: AppConfig) {

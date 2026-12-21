@@ -1,5 +1,6 @@
 import { journalPath } from "../lib/server-config.ts";
 import type { MarketMetadata } from "../lib/market-metadata.ts";
+import type { PortfolioTrade } from "../lib/portfolio.ts";
 import {
   Journal,
   type Cursor,
@@ -58,6 +59,8 @@ export interface JournalStore {
   createTelegramIntent(intent: TelegramIntent): Promise<boolean>;
   getTelegramIntent(id: string): Promise<TelegramIntent | undefined>;
   finishTelegramIntent(id: string, patch: Pick<TelegramIntent, "status" | "updatedAt"> & Partial<Pick<TelegramIntent, "txHash" | "shares" | "error">>): Promise<void>;
+  recordPortfolioTrade(trade: PortfolioTrade): Promise<boolean>;
+  listPortfolioTrades(owner: string, limit?: number): Promise<PortfolioTrade[]>;
   listWithdrawals(): Promise<PublicWithdrawal[]>;
   listWithdrawalsByOwner(owner: string, limit?: number): Promise<PublicWithdrawal[]>;
   markets(): Promise<Market[]>;
@@ -123,6 +126,8 @@ export class LocalJournal implements JournalStore {
   async finishTelegramIntent(id: string, patch: Pick<TelegramIntent, "status" | "updatedAt"> & Partial<Pick<TelegramIntent, "txHash" | "shares" | "error">>) {
     this.journal.finishTelegramIntent(id, patch);
   }
+  async recordPortfolioTrade(trade: PortfolioTrade) { return this.journal.recordPortfolioTrade(trade); }
+  async listPortfolioTrades(owner: string, limit?: number) { return this.journal.listPortfolioTrades(owner, limit); }
   async listWithdrawals() { return this.journal.listWithdrawals(); }
   async listWithdrawalsByOwner(owner: string, limit?: number) { return this.journal.listWithdrawalsByOwner(owner, limit); }
   async markets() { return this.journal.markets(); }
