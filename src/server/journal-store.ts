@@ -4,6 +4,8 @@ import type { PortfolioTrade } from "../lib/portfolio.ts";
 import {
   Journal,
   type Cursor,
+  type EmailAccount,
+  type EmailSessionRecord,
   type Market,
   type MarketData,
   type MarketPricePoint,
@@ -51,6 +53,12 @@ export interface JournalStore {
   consumeTelegramLink(code: string, chatId: string, username: string | undefined, now?: number): Promise<string | undefined>;
   clearTelegramLink(owner: string): Promise<void>;
   getProfileByTelegram(chatId: string): Promise<UserProfile | undefined>;
+  saveEmailAccount(input: { email: string; authUserId: string; name?: string }): Promise<void>;
+  getEmailAccount(email: string): Promise<EmailAccount | undefined>;
+  bindEmailOwner(email: string, owner: string, accountId: string): Promise<EmailAccount>;
+  createEmailSession(tokenHash: string, email: string, expiresAt: number): Promise<void>;
+  getEmailSession(tokenHash: string, now?: number): Promise<EmailSessionRecord | undefined>;
+  deleteEmailSession(tokenHash: string): Promise<void>;
   enqueueTelegramUpdate(updateId: number, payload: string, now?: number): Promise<TelegramEnqueueState>;
   claimTelegramUpdate(updateId: number, now?: number, leaseMs?: number): Promise<TelegramOutboxItem | undefined>;
   claimTelegramUpdates(limit: number, now?: number, leaseMs?: number): Promise<TelegramOutboxItem[]>;
@@ -106,6 +114,16 @@ export class LocalJournal implements JournalStore {
   }
   async clearTelegramLink(owner: string) { this.journal.clearTelegramLink(owner); }
   async getProfileByTelegram(chatId: string) { return this.journal.getProfileByTelegram(chatId); }
+  async saveEmailAccount(input: { email: string; authUserId: string; name?: string }) { this.journal.saveEmailAccount(input); }
+  async getEmailAccount(email: string) { return this.journal.getEmailAccount(email); }
+  async bindEmailOwner(email: string, owner: string, accountId: string) { return this.journal.bindEmailOwner(email, owner, accountId); }
+  async createEmailSession(tokenHash: string, email: string, expiresAt: number) {
+    this.journal.createEmailSession(tokenHash, email, expiresAt);
+  }
+  async getEmailSession(tokenHash: string, now = Math.floor(Date.now() / 1_000)) {
+    return this.journal.getEmailSession(tokenHash, now);
+  }
+  async deleteEmailSession(tokenHash: string) { this.journal.deleteEmailSession(tokenHash); }
   async enqueueTelegramUpdate(updateId: number, payload: string, now?: number) {
     return this.journal.enqueueTelegramUpdate(updateId, payload, now);
   }

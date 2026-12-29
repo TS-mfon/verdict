@@ -158,73 +158,78 @@ async function go(page: Page, route: string) {
 async function scenarioLanding(browser: Browser) {
   const scenario = "landing-desktop";
   const run = await newScenario(browser, scenario, { width: 1440, height: 960 });
-  const { page, screenshots } = run;
-  await note(scenario, "Open landing and see the dive", async () => {
+  const { page, screenshots, fixture } = run;
+  await page.route("**/api/config", route => route.fulfill({ json: {
+    vault: fixture.vault, curator: "", relay: "", rpcUrl: fixture.rpcUrl, genlayerExplorer: "",
+    testFunds: true, emailAuth: true,
+    smartAccount: {
+      enabled: true, rpcUrl: fixture.rpcUrl, accountWasmHash: "c".repeat(64), webauthnVerifier: "C".repeat(56),
+    },
+  } }));
+  await note(scenario, "Open the discovery landing", async () => {
     await go(page, "/");
-    await visible(page.locator(".dive-canvas"));
-    await visible(page.locator(".dive-chapter h1"));
-    return "Canvas dive and chapter headline rendered.";
+    await visible(page.locator(".pm-header"));
+    await visible(page.locator(".pm-featured"));
+    await visible(page.locator(".pm-topics"));
+    await visible(page.locator(".pm-card").first());
+    const connect = await text(page.locator(".pm-connect-btn"));
+    if (connect !== "Connect wallet") throw new Error(`Header CTA read "${connect}" instead of "Connect wallet".`);
+    return "Header, featured market, topic rail, and market cards rendered.";
   });
-  await note(scenario, "Scroll hint reaches the product story", async () => {
-    await page.evaluate("scrollTo(0, 0)");
-    await page.locator(".scroll-hint").click();
-    await page.waitForTimeout(250);
-    const y = await page.evaluate("scrollY") as number;
-    if (y < 100) throw new Error("Scroll hint did not move the page to the story section.");
-    return `Page moved to y=${y}.`;
+  await note(scenario, "Featured chart and hot topics render without clipping", async () => {
+    await visible(page.locator(".pm-trend-line"));
+    const overflow = await page.locator(".pm-hot").evaluate(element => element.scrollWidth - element.clientWidth) as number;
+    if (overflow > 1) throw new Error(`Hot topics overflow by ${overflow}px.`);
+    return "Featured probability chart and hot topics are readable.";
   });
-  await note(scenario, "Pause, wheel-steer, and resume without scrolling the document", async () => {
-    await go(page, "/");
+  await note(scenario, "Category rail filters the market grid", async () => {
+    const tab = page.locator(".pm-topic").filter({ hasNotText: "All topics" }).first();
+    await visible(tab);
+    const label = await text(tab);
+    await tab.click();
+    await visible(page.locator(".pm-card").first());
+    if (await tab.getAttribute("aria-selected") !== "true") throw new Error("Category tab did not become selected.");
+    await page.getByRole("tab", { name: /All topics/ }).click();
+    return `Category "${label}" filtered the market grid.`;
+  });
+  await note(scenario, "Keyboard search focuses, filters, and clears", async () => {
     await page.evaluate("(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()");
-    await page.keyboard.press("Space");
-    try {
-      await visible(page.getByRole("button", { name: "Paused" }));
-    } catch {
-      const y = await page.evaluate("scrollY") as number;
-      const active = await page.evaluate("document.activeElement?.tagName || ''") as string;
-      const toggle = await page.evaluate("document.querySelector('.dive-toggle')?.textContent?.trim() || ''") as string;
-      throw new Error(`Space did not pause the dive: y=${y}, active=${active}, toggle=${toggle}`);
-    }
-    await page.mouse.move(720, 480);
-    await page.mouse.wheel(0, 360);
-    await visible(page.getByRole("button", { name: "Auto-diving" }));
-    const y = await page.evaluate("scrollY") as number;
-    if (y !== 0) throw new Error(`Wheel steering scrolled the page to ${y}.`);
-    return "Pause state recovered and wheel did not scroll.";
+    await page.keyboard.press("/");
+    const search = page.getByRole("searchbox", { name: "Search markets", exact: true }).first();
+    await visible(search);
+    if (!(await search.evaluate(element => element === document.activeElement))) throw new Error("/ did not focus the market search.");
+    await search.fill("Cedar");
+    await visible(page.locator(".pm-card").first());
+    await page.keyboard.press("Escape");
+    if ((await search.inputValue()) !== "") throw new Error("Escape did not clear the search.");
+    return "Search shortcut, filter, and Escape reset work.";
   });
-  probe(scenario, "Wheel capture leaves a persistent navigation escape hatch",
-    await page.evaluate("document.querySelector('.scroll-hint')?.classList.contains('gone') === true") as boolean
-      && await page.getByRole("link", { name: "Markets", exact: true }).isVisible(),
-    "After the first wheel gesture the scroll hint fades while wheel steering remains captured. The navigation Markets link must stay visible as the way out.", "medium");
-  await note(scenario, "Every chapter button changes the headline", async () => {
-    for (const index of [1, 2, 3, 4, 5, 6]) {
-      const label = String(index).padStart(2, "0");
-      await page.getByRole("button", { name: new RegExp("^Chapter " + label) }).click();
-      await page.waitForTimeout(80);
-      const heading = await text(page.locator(".chapter-label"));
-      if (!heading.startsWith(label)) throw new Error(`Chapter ${label} did not become active; saw ${heading}.`);
-    }
-    return "All six chapter jumps updated the chapter state.";
+  await note(scenario, "Connect wallet exposes wallet, email, and passkey auth", async () => {
+    await page.locator(".pm-connect-btn").click();
+    const dialog = page.getByRole("dialog", { name: "Connect to Verdict" });
+    await visible(dialog);
+    await visible(dialog.getByRole("button", { name: /Connect a Stellar wallet/ }));
+    await visible(dialog.getByRole("button", { name: /Continue with email/ }));
+    await visible(dialog.getByRole("button", { name: /Create a passkey account/ }));
+    return "All three onboarding paths are available.";
   });
-  await note(scenario, "Arrow-key steering works", async () => {
-    await go(page, "/");
-    await page.evaluate("(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()");
-    const before = await text(page.locator(".chapter-label"));
-    const beforePosition = Number(await page.evaluate("document.querySelector('.dive-canvas')?.dataset.divePosition || 'NaN'"));
-    for (let press = 0; press < 3; press++) await page.keyboard.press("ArrowUp");
-    const deadline = Date.now() + 2_000;
-    let position = beforePosition;
-    while (Date.now() < deadline && !(position < beforePosition - 0.2)) {
-      await page.waitForTimeout(50);
-      position = Number(await page.evaluate("document.querySelector('.dive-canvas')?.dataset.divePosition || 'NaN'"));
-    }
-    if (!(position < beforePosition - 0.2)) {
-      const y = await page.evaluate("scrollY") as number;
-      const active = await page.evaluate("document.activeElement?.tagName || ''") as string;
-      const toggle = await page.evaluate("document.querySelector('.dive-toggle')?.textContent?.trim() || ''") as string;
-      throw new Error(`ArrowUp did not move the dive: before=${beforePosition}, after=${position}, y=${y}, active=${active}, toggle=${toggle}`);
-    }
-    return `${before}: dive position ${beforePosition.toFixed(2)} → ${position.toFixed(2)}`;
+  await note(scenario, "Email auth switches between signup and sign-in", async () => {
+    await page.getByRole("button", { name: /Continue with email/ }).click();
+    await visible(page.getByRole("dialog", { name: "Create your account" }));
+    await page.getByRole("tab", { name: "Sign in" }).click();
+    await visible(page.getByRole("dialog", { name: "Welcome back" }));
+    await page.keyboard.press("Escape");
+    return "Signup and sign-in forms are reachable from the landing.";
+  });
+  await note(scenario, "Market card and side buttons carry trading intent", async () => {
+    await page.locator(".pm-card").first().locator(".pm-card-question").click();
+    await visible(page.getByText("You're taking a side on"));
+    await page.keyboard.press("Escape");
+    await page.locator(".pm-card").first().locator(".pm-side.yes").click();
+    await visible(page.getByText(/YES · You're taking a side on/));
+    await page.keyboard.press("Escape");
+    await visible(page.locator(".pm-card").first());
+    return "Card and YES actions open auth with the selected market.";
   });
   screenshots.push(await capture(page, scenario, "landing"));
   await finishScenario(scenario, run.viewport, page, run.log, screenshots);
@@ -547,12 +552,31 @@ async function scenarioConfigLatency(browser: Browser) {
 async function scenarioMobile(browser: Browser) {
   const scenario = "mobile";
   const run = await newScenario(browser, scenario, { width: 390, height: 844 }, true);
-  const { page, screenshots } = run;
-  await note(scenario, "Open landing on a phone", async () => {
+  const { page, screenshots, fixture } = run;
+  await page.route("**/api/config", route => route.fulfill({ json: {
+    vault: fixture.vault, curator: "", relay: "", rpcUrl: fixture.rpcUrl, genlayerExplorer: "",
+    testFunds: true, emailAuth: true,
+    smartAccount: {
+      enabled: true, rpcUrl: fixture.rpcUrl, accountWasmHash: "c".repeat(64), webauthnVerifier: "C".repeat(56),
+    },
+  } }));
+  await note(scenario, "Open discovery landing on a phone", async () => {
     await go(page, "/");
-    await visible(page.locator(".dive-chapter h1"));
-    if (!(await page.locator(".dive-cards").isHidden())) throw new Error("Desktop cards remain visible on the phone layout.");
-    return "Phone landing is readable.";
+    await visible(page.locator(".pm-featured"));
+    await visible(page.locator(".pm-connect-btn"));
+    await visible(page.locator(".pm-topics"));
+    await visible(page.locator(".pm-card").first());
+    return "Phone landing shows discovery, featured market, and cards.";
+  });
+  await note(scenario, "Phone market intent opens a fitting auth dialog", async () => {
+    await page.locator(".pm-card").first().locator(".pm-card-question").click();
+    const dialog = page.getByRole("dialog");
+    await visible(dialog);
+    const box = await dialog.boundingBox();
+    if (!box || box.width > 390) throw new Error(`Auth dialog width ${box?.width ?? 0} exceeds the phone viewport.`);
+    await page.keyboard.press("Escape");
+    await visible(page.locator(".pm-featured"));
+    return `Auth dialog fits at ${Math.round(box.width)}px wide.`;
   });
   await note(scenario, "Open markets and shatter the index on a phone", async () => {
     await go(page, "/markets");

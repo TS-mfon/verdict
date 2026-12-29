@@ -109,6 +109,23 @@ export type ProfilePatch = {
   bio?: string | null;
   avatar?: string | null;
 };
+export type EmailAccount = {
+  email: string;
+  authUserId: string;
+  name?: string;
+  owner?: string;
+  accountId?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+export type EmailAccountRecord = Omit<EmailAccount, "createdAt" | "updatedAt">;
+export type EmailSessionRecord = EmailAccountRecord & { expiresAt: number };
+
+export class EmailOwnerTakenError extends Error {
+  constructor() {
+    super("That Stellar account is already linked to another email.");
+  }
+}
 export type VaultEvent =
   | { kind: "market"; data: MarketData }
   | { kind: "settlement"; data: MarketData; settlement: Settlement }
@@ -323,6 +340,28 @@ export class Journal {
           CREATE INDEX IF NOT EXISTS portfolio_trades_owner
             ON portfolio_trades (vault, owner, observed_at);
           PRAGMA user_version = 6;
+        `));
+      }
+      if (version < 7) {
+        this.writeTransaction(() => this.db.exec(`
+          CREATE TABLE IF NOT EXISTS email_accounts (
+            email TEXT PRIMARY KEY,
+            auth_user_id TEXT NOT NULL,
+            name TEXT,
+            owner TEXT UNIQUE,
+            account_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS email_sessions (
+            token_hash TEXT PRIMARY KEY,
+            email TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS email_sessions_email ON email_sessions (email);
+          CREATE INDEX IF NOT EXISTS email_sessions_expiry ON email_sessions (expires_at);
+          PRAGMA user_version = 7;
         `));
       }
     } catch (error) {
@@ -541,6 +580,60 @@ export class Journal {
 
   getProfileByTelegram(chatId: string): UserProfile | undefined {
     return this.profileRow("telegram_chat_id", chatId);
+  }
+
+  saveEmailAccount(input: { email: string; authUserId: string; name?: string }): void {
+    const now = Math.floor(Date.now() / 1_000);
+    this.db.prepare(`
+      INSERT INTO email_accounts (email, auth_user_id, name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(email) DO UPDATE SET auth_user_id = excluded.auth_user_id,
+        name = COALESCE(excluded.name, email_accounts.name), updated_at = excluded.updated_at
+    `).run(input.email, input.authUserId, input.name ?? null, now, now);
+  }
+
+  getEmailAccount(email: string): EmailAccount | undefined {
+    return this.db.prepare(`
+      SELECT email, auth_user_id AS authUserId, name, owner, account_id AS accountId,
+        created_at AS createdAt, updated_at AS updatedAt
+      FROM email_accounts WHERE email = ?
+    `).get(email) as EmailAccount | undefined;
+  }
+
+  bindEmailOwner(email: string, owner: string, accountId: string): EmailAccount {
+    const now = Math.floor(Date.now() / 1_000);
+    this.writeTransaction(() => {
+      const account = this.getEmailAccount(email);
+      if (!account) throw new Error("Email account not found.");
+      const taken = this.db.prepare("SELECT email FROM email_accounts WHERE owner = ? AND email <> ?")
+        .get(owner, email) as { email: string } | undefined;
+      if (taken) throw new EmailOwnerTakenError();
+      this.db.prepare("UPDATE email_accounts SET owner = ?, account_id = ?, updated_at = ? WHERE email = ?")
+        .run(owner, accountId, now, email);
+    });
+    return this.getEmailAccount(email)!;
+  }
+
+  createEmailSession(tokenHash: string, email: string, expiresAt: number): void {
+    const now = Math.floor(Date.now() / 1_000);
+    this.writeTransaction(() => {
+      this.db.prepare("DELETE FROM email_sessions WHERE expires_at <= ?").run(now);
+      this.db.prepare("INSERT INTO email_sessions (token_hash, email, expires_at, created_at) VALUES (?, ?, ?, ?)")
+        .run(tokenHash, email, expiresAt, now);
+    });
+  }
+
+  getEmailSession(tokenHash: string, now = Math.floor(Date.now() / 1_000)): EmailSessionRecord | undefined {
+    return this.db.prepare(`
+      SELECT a.email, a.auth_user_id AS authUserId, a.name, a.owner, a.account_id AS accountId,
+        s.expires_at AS expiresAt
+      FROM email_sessions s JOIN email_accounts a ON a.email = s.email
+      WHERE s.token_hash = ? AND s.expires_at > ?
+    `).get(tokenHash, now) as EmailSessionRecord | undefined;
+  }
+
+  deleteEmailSession(tokenHash: string): void {
+    this.db.prepare("DELETE FROM email_sessions WHERE token_hash = ?").run(tokenHash);
   }
 
   enqueueTelegramUpdate(updateId: number, payload: string, now = Date.now()): TelegramEnqueueState {

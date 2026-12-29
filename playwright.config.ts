@@ -2,9 +2,9 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  // The landing renders a WebGL dive and several specs compile dynamic routes
-  // on first hit. Serial execution keeps the dev server responsive on CI-sized
-  // machines; the suite is a release gate, not a throughput benchmark.
+  // The discovery landing loads charts and the market index compiles dynamic
+  // routes on first hit. Serial execution keeps the dev server responsive on
+  // CI-sized machines; the suite is a release gate, not a throughput benchmark.
   fullyParallel: false,
   workers: 1,
   expect: { timeout: 10_000 },

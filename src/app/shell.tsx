@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Orbit, Plus, Wallet, X } from "lucide-react";
+import { Fingerprint, Orbit, Plus, Wallet, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { formatUsdc } from "../lib/amounts.ts";
 import { TESTNET_RPC, stellarExplorer, type AppConfig } from "../lib/config.ts";
+import type { EmailSession } from "../lib/email-auth.ts";
 import { connectPasskey as connectPasskeyWallet, createPasskey as createPasskeyWallet, disconnectPasskey, existingPasskey,
-  passkeySupported, rememberWalletMode, storedWalletMode } from "../lib/passkey.ts";
+  passkeySupported, rememberWalletMode, storedWalletMode, unlockPasskeyForOwner } from "../lib/passkey.ts";
 import { readVaultAccount, type VaultAccount } from "../lib/stellar.ts";
 import { connectWallet, existingWallet, WalletAccountChangedError, walletOperation, type WalletRecorder } from "../lib/wallet.ts";
 import { isTradeMethod, syncTradeToServer } from "../lib/portfolio-client.ts";
@@ -82,12 +83,16 @@ type Session = {
   account?: VaultAccount;
   accountError: string;
   disconnect: () => void;
-  connect: () => Promise<string | undefined>;
-  connectPasskey: (create?: boolean) => Promise<string | undefined>;
+  connect: (options?: { redirect?: boolean }) => Promise<string | undefined>;
+  connectPasskey: (create?: boolean, options?: { redirect?: boolean; userName?: string; owner?: string }) => Promise<string | undefined>;
   passkeyAvailable: boolean;
+  emailSession: EmailSession | null;
+  emailPending: boolean;
+  refreshEmailSession: () => Promise<void>;
   isActiveOwner: (address: string) => boolean;
   transact: (method: string, label: string, ...args: WalletArgs) => ReturnType<typeof walletOperation>;
   transactRecorded: (method: string, label: string, args: WalletArgs, record: WalletRecorder) => ReturnType<typeof walletOperation>;
+  refreshAccount: () => void;
   publishNotice: (notice: Notice) => void;
   reportError: (error: unknown, fallback: string) => void;
 };
@@ -123,6 +128,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [owner, setOwner] = useState("");
   const [walletMode, setWalletMode] = useState<"extension" | "passkey">("extension");
   const [revision, setRevision] = useState(0);
+  const [emailSession, setEmailSession] = useState<EmailSession | null>(null);
+  const [emailPending, setEmailPending] = useState(true);
   const [notice, setNotice] = useState<Notice>();
   const [busy, setBusy] = useState("");
   const activeWallet = useRef("");
@@ -134,6 +141,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const reportError = useCallback((error: unknown, fallback: string) => {
     if (!(error instanceof ReportedWalletError)) {
       setNotice({ message: error instanceof Error ? error.message : fallback, error: true });
+    }
+  }, []);
+  const refreshEmailSession = useCallback(async () => {
+    setEmailPending(true);
+    try {
+      const result = await getJson<{ session: EmailSession | null }>("/api/auth/email/session");
+      setEmailSession(result.session ?? null);
+    } catch {
+      setEmailSession(null);
+    } finally {
+      setEmailPending(false);
     }
   }, []);
   const isActiveOwner = useCallback((address: string) => !!address && activeWallet.current === address, []);
@@ -157,6 +175,19 @@ export function AppShell({ children }: { children: ReactNode }) {
     }).catch(() => {});
     return () => { active = false; };
   }, [config, setConnected]);
+
+  useEffect(() => {
+    void refreshEmailSession();
+  }, [refreshEmailSession]);
+
+  useEffect(() => {
+    if (!emailSession?.owner || owner || !passkeySupported(config)) return;
+    let active = true;
+    void existingPasskey(config, false).then(address => {
+      if (active && address === emailSession.owner) setConnected(address, "passkey");
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [config, emailSession?.owner, owner, setConnected]);
 
   useEffect(() => {
     if (!owner) return;
@@ -205,16 +236,21 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => { active = false; clearInterval(timer); };
   }, [accountKey, owner, config, revision]);
 
-  const connect = useCallback(async () => {
-    if (activeWallet.current) return activeWallet.current;
+  const connect = useCallback(async (options?: { redirect?: boolean }) => {
+    if (activeWallet.current && walletMode === "extension") return activeWallet.current;
     if (operationInProgress.current) return;
     operationInProgress.current = true;
     try {
+      if (activeWallet.current) {
+        if (walletMode === "passkey") await disconnectPasskey(config).catch(() => {});
+        activeWallet.current = "";
+        setOwner("");
+      }
       setBusy("Connecting your account…");
       const address = await connectWallet();
       setConnected(address, "extension");
       setNotice({ message: "Account connected." });
-      if (shouldRouteToMarkets(path)) {
+      if (options?.redirect ?? shouldRouteToMarkets(path)) {
         router.push("/markets");
       }
       return address;
@@ -224,35 +260,50 @@ export function AppShell({ children }: { children: ReactNode }) {
       setBusy("");
       operationInProgress.current = false;
     }
-  }, [path, router, setConnected]);
+  }, [config, path, router, setConnected, walletMode]);
 
-  const connectPasskey = useCallback(async (create = false) => {
-    if (activeWallet.current) return activeWallet.current;
+  const connectPasskey = useCallback(async (create = false, options?: { redirect?: boolean; userName?: string; owner?: string }) => {
+    const requestedOwner = options?.owner;
+    if (activeWallet.current) {
+      const sameOwner = requestedOwner ? activeWallet.current === requestedOwner : !create && walletMode === "passkey";
+      if (sameOwner) return activeWallet.current;
+    }
     if (operationInProgress.current) return;
     operationInProgress.current = true;
     try {
-      setBusy(create ? "Creating your passkey account…" : "Connecting your passkey…");
-      const session = create
-        ? await createPasskeyWallet(config, "Verdict trader")
-        : await connectPasskeyWallet(config);
-      setConnected(session.owner, "passkey");
-      setNotice({ message: create ? "Passkey account created." : "Passkey account connected." });
-      if (shouldRouteToMarkets(path)) {
+      if (activeWallet.current) {
+        if (walletMode === "passkey") await disconnectPasskey(config).catch(() => {});
+        activeWallet.current = "";
+        setOwner("");
+      }
+      setBusy(options?.owner ? "Unlocking your passkey…" : create ? "Creating your passkey account…" : "Connecting your passkey…");
+      const nextOwner = options?.owner
+        ? await unlockPasskeyForOwner(config, options.owner)
+        : create
+          ? (await createPasskeyWallet(config, options?.userName ?? "Verdict trader")).owner
+          : (await connectPasskeyWallet(config)).owner;
+      setConnected(nextOwner, "passkey");
+      setNotice({ message: options?.owner ? "Passkey unlocked." : create ? "Passkey account created." : "Passkey account connected." });
+      if (options?.redirect ?? shouldRouteToMarkets(path)) {
         router.push("/markets");
       }
-      return session.owner;
+      return nextOwner;
     } catch (error) {
       setNotice({ message: error instanceof Error ? error.message : "Passkey connection failed.", error: true });
     } finally {
       setBusy("");
       operationInProgress.current = false;
     }
-  }, [config, path, router, setConnected]);
+  }, [config, path, router, setConnected, walletMode]);
 
   const disconnect = () => {
     if (operationInProgress.current) return;
     if (walletMode === "passkey") void disconnectPasskey(config).finally(() => setConnected("", "passkey"));
     else setConnected("", "extension");
+    if (emailSession) {
+      void fetch("/api/auth/email/signout", { method: "POST", signal: AbortSignal.timeout(10_000) }).catch(() => {});
+      setEmailSession(null);
+    }
     setNotice(undefined);
   };
 
@@ -290,7 +341,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   return <WalletContext.Provider value={{
     config, configPending: !configResource.data && !configResource.error, refreshConfig: configResource.refresh,
     owner, walletMode, busy, revision, account: walletSnapshot?.value, accountError: walletSnapshot?.error ?? "",
-    connect, connectPasskey, passkeyAvailable: passkeySupported(config), disconnect, isActiveOwner, publishNotice, reportError, transactRecorded: runTransaction,
+    connect, connectPasskey, passkeyAvailable: passkeySupported(config), emailSession, emailPending, refreshEmailSession,
+    disconnect, isActiveOwner, publishNotice, reportError, refreshAccount: () => setRevision(value => value + 1), transactRecorded: runTransaction,
     transact: (method, label, ...args) => runTransaction(method, label, args),
   }}>
     {!immersive && <header className="topbar">
@@ -310,7 +362,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Link href="/portfolio" className="button header-wallet"><Wallet size={16} />
               {walletSnapshot?.value ? formatUsdc(walletSnapshot.value.balance) + " USDC" : "My account"}</Link>
             <Link href="/portfolio?view=add" className="button primary compact-add"><Plus size={16} /> Add funds</Link>
-          </> : <button className="button primary header-wallet" disabled={!!busy} onClick={() => void connect()}><Wallet size={16} /> Connect account</button>}
+          </> : emailSession?.owner
+            ? <button className="button header-wallet" disabled={!!busy} onClick={() => void connectPasskey(false, { owner: emailSession.owner, redirect: false })}>
+              <Fingerprint size={16} /> Unlock account</button>
+            : <button className="button primary header-wallet" disabled={!!busy} onClick={() => void connect()}>
+              <Wallet size={16} /> {emailSession ? "Finish setup" : "Connect account"}</button>}
         </div>
       </div>
     </header>}

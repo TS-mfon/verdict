@@ -16,8 +16,8 @@ Prediction markets are becoming a mainstream way to price events, but most produ
 
 Verdict compresses that entire lifecycle into one product:
 
-1. A trader arrives with USDC on Stellar, or creates a passkey account with no seed phrase.
-2. They receive a personal `W…` muxed deposit address tied to one shared vault.
+1. A trader connects a Stellar wallet, signs up with email, or creates a passkey account with no seed phrase.
+2. They receive a personal `W…` muxed deposit address tied to one shared vault. Email users finish with a passkey smart account and sponsored Stellar fees.
 3. They buy YES or NO on AMM or pooled markets.
 4. When betting closes, **GenLayer reads the published source against canonical, hashed market terms and produces a finalized verdict**.
 5. **Stellar writes that verdict on-chain and releases winning balances immediately.**
@@ -119,8 +119,8 @@ flowchart LR
 
 ### The trader journey
 
-1. **Connect or create an account.** Use Freighter/Varial or create a passkey smart account. No seed phrase is required for the passkey path.
-2. **Get a personal deposit address.** `register(owner)` creates a vault account ID and returns a muxed contract address `W…` that belongs to the shared vault.
+1. **Connect or create an account.** Use Freighter/Varial, sign up with email, or create a passkey smart account. Both the email and passkey paths avoid seed phrases; email users finish by creating a passkey smart account.
+2. **Get a personal deposit address.** `register(owner)` creates a vault account ID and returns a muxed contract address `W…` that belongs to the shared vault. Email users receive this address immediately after their passkey is registered.
 3. **Deposit USDC.** The payer sends USDC to the muxed address; the vault credits the owner's internal balance. The deposit is not a separate custody contract per user.
 4. **Browse and price markets.** Markets are imported from Polymarket or created by the curator. AMM markets show indicative YES/NO share prices; pooled markets show stake share.
 5. **Trade.** Buy YES or NO with a quoted minimum share amount, or sell existing shares. The ticket shows cost, estimated shares, protected minimum, and potential payout before confirmation.
@@ -178,6 +178,9 @@ How the system pursues that:
 
 ### 1. Market discovery and trading
 
+- Polymarket-style landing at `/`: sticky header with **Connect wallet**, `/`-focusing search, category rail with live counts, featured market with interactive one-week probability chart, Hot Topics, and a responsive market grid.
+- Clicking a market card or YES/NO button opens the auth modal with the chosen market and side carried through; after sign-in the trader is taken straight to that market.
+- Email signup/sign-in (Neon Auth password or OTP) joins Stellar wallet and passkey onboarding in the same modal. Email users get a permanent `W…` deposit address on the shared vault and sponsored Stellar fees.
 - Search, category filters, sorting, watchlist, and deep links.
 - Polymarket-style categories with counts, source artwork, 24-hour volume, and liquidity.
 - AMM and pooled market types.
@@ -233,6 +236,7 @@ The Telegram Mini App (`/tg/withdraw`) is the owner-authorized withdrawal path. 
 ### 7. Passkey smart accounts
 
 - Passkey sign-up with a smart account.
+- Email signup/sign-in that upgrades into a passkey smart account with no seed phrase.
 - Sponsored transactions through the configured relayer.
 - No seed phrase required for the passkey path.
 - Telegram Mini App signing: one-tap passkey approval for withdrawals from the linked smart account, with a clear unlock gate and retry states.
@@ -468,7 +472,7 @@ Verdict is a **working testnet product**, not a slide deck. What currently runs:
 | Prompt feature | Status |
 | --- | --- |
 | One contract, a million deposit addresses | **Implemented** — muxed contract addresses on the V2 vault |
-| No seed phrase, no fees | **Implemented/opt-in** — passkey smart accounts + sponsored relayer; hosted acceptance test pending |
+| No seed phrase, no fees | **Implemented/opt-in** — email signup or passkey smart accounts + sponsored relayer; hosted acceptance test pending |
 | A market Stellar doesn’t have yet | **Implemented** — prediction market with AMM/pooled markets and GenLayer resolution guards; not a Reflector/RedStone/Chainlink price oracle |
 | Deposit from any chain via Circle CCTP | **Partial** — outbound Stellar → Base/Arbitrum withdrawals implemented; inbound EVM → Stellar is not implemented |
 | Price guard (Reflector/RedStone/Chainlink median) | Not used |
@@ -480,16 +484,17 @@ Verdict is a **working testnet product**, not a slide deck. What currently runs:
 
 ## Try it as a judge
 
-1. Open https://verdict-markets.vercel.app and connect a Stellar Testnet wallet, or create a passkey account.
-2. On `/portfolio?view=add`, use **Get 50 test USDC** to fund your wallet, then enter an amount and click **Add funds** to move it into the vault.
-3. Browse `/markets` — search, filter by category, star a market, and open a market.
-4. On a market page, buy YES or NO, review the quote, confirm, then test **Sell** and **Collect payout** on a settled market.
-5. Visit `/positions` for the premium position card, P&L, and portfolio chart; visit `/activity` for trades and withdrawal receipts.
-6. Visit `/settings` and `/profile` to set username, display name, avatar, and Telegram linking.
-7. Visit `/admin` with the curator wallet to run **Sync Polymarket now**, create a market, and inspect settlement state.
-8. Test `/portfolio?view=withdraw`: withdraw to a Stellar wallet or select Base/Arbitrum for CCTP.
-9. Open https://t.me/verdictmarketbot and test `/start`, `/help`, `/markets`, `/market`, `/portfolio`, `/profile`, and `/link`.
-10. Use only test funds. Verify receipts against the Stellar Expert links below.
+1. Open https://verdict-markets.vercel.app and try the discovery landing: search with `/`, switch categories, click a market card or YES/NO, and watch the auth modal carry the chosen market and side with it.
+2. In the modal, connect a Stellar Testnet wallet, create a passkey, or sign up with email and finish with a passkey to receive your permanent `W…` deposit address.
+3. Use the modal's **Add 50 test USDC** button (or `/portfolio?view=add` → **Get 50 test USDC**), then enter an amount and click **Add funds** to move it into the vault.
+4. Browse `/markets` — search, filter by category, star a market, and open a market.
+5. On a market page, buy YES or NO, review the quote, confirm, then test **Sell** and **Collect payout** on a settled market.
+6. Visit `/positions` for the premium position card, P&L, and portfolio chart; visit `/activity` for trades and withdrawal receipts.
+7. Visit `/settings` and `/profile` to set username, display name, avatar, and Telegram linking.
+8. Visit `/admin` with the curator wallet to run **Sync Polymarket now**, create a market, and inspect settlement state.
+9. Test `/portfolio?view=withdraw`: withdraw to a Stellar wallet or select Base/Arbitrum for CCTP.
+10. Open https://t.me/verdictmarketbot and test `/start`, `/help`, `/markets`, `/market`, `/portfolio`, `/profile`, and `/link`.
+11. Use only test funds. Verify receipts against the Stellar Expert links below.
 
 ---
 
@@ -571,7 +576,9 @@ These are testnet balances only and have no cash value:
 
 Committed in the repo:
 
-- `docs/assets/verdict-landing.png` — landing dive
+- `docs/assets/verdict-landing.png` — Polymarket-style discovery landing with featured chart, categories, and market grid
+- `docs/assets/verdict-auth.png` — auth modal with Stellar wallet, email, and passkey onboarding
+- `docs/assets/verdict-mobile.png` — responsive mobile landing
 - `docs/assets/verdict-settlement.png` — five-move settlement explainer
 
 Fresh UI-agent captures are generated under `test-results/ui-agent/`, which is gitignored.

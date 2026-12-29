@@ -1,10 +1,12 @@
-import { Asset, Horizon, Keypair, Networks, Operation, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Address, Asset, BASE_FEE, Contract, Horizon, Keypair, Networks, Operation, StrKey, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 import { USDC_ISSUER } from "../lib/config.ts";
 import { retryTransient } from "../lib/retry.ts";
+import { i128, muxedDepositAddress, newStellarRpc, readContract, stellarAddress } from "../lib/stellar.ts";
 
 const HORIZON_URL = "https://horizon-testnet.stellar.org";
 const FRIENDBOT_URL = "https://friendbot.stellar.org";
 const FUND_AMOUNT = "50";
+const FUND_UNITS = 50_0000000n;
 const COOLDOWN_MS = 10 * 60 * 1_000;
 const recentFunding = new Map<string, number>();
 const fundingInFlight = new Set<string>();
@@ -80,8 +82,9 @@ async function createAccount(owner: string) {
         await response.body?.cancel();
         return;
       }
+      const detail = await response.text().catch(() => "");
+      if (response.status === 400 && /already|exists|funded/i.test(detail)) return;
       if (response.status < 500) {
-        await response.body?.cancel();
         throw new Error("Stellar Friendbot rejected this test account. Try a different wallet.");
       }
     } catch (error) {
@@ -110,20 +113,102 @@ export function testFundsAvailable() {
   return !!treasuryKey();
 }
 
+function testConfig() {
+  return {
+    vault: process.env.NEXT_PUBLIC_STELLAR_VAULT ?? "",
+    curator: "",
+    relay: "",
+    rpcUrl: process.env.NEXT_PUBLIC_STELLAR_RPC_URL || "https://soroban-testnet.stellar.org",
+    genlayerExplorer: "",
+  };
+}
+
+async function requestVaultTestFunds(owner: string, treasury: Keypair, now: number): Promise<TestFundsResult> {
+  const config = testConfig();
+  if (!StrKey.isValidContract(config.vault)) throw new Error("The Stellar Testnet vault is not configured.");
+  if (fundingInFlight.has(owner)) {
+    throw new Error("Test funds are already being prepared for this wallet. Wait a moment, then try again.");
+  }
+  let rawId: unknown;
+  try {
+    rawId = await readContract(config, "account_id", stellarAddress(owner));
+  } catch {
+    throw new Error("We could not check your passkey account on Stellar. Try again in a moment.");
+  }
+  if (rawId === null || rawId === undefined) {
+    throw new Error("Register your passkey account before requesting test funds.");
+  }
+  let accountId: bigint;
+  try {
+    accountId = BigInt(rawId as bigint | number | string);
+  } catch {
+    throw new Error("Register your passkey account before requesting test funds.");
+  }
+  if (accountId < 1n || accountId >= 1n << 64n) {
+    throw new Error("Register your passkey account before requesting test funds.");
+  }
+  const current = BigInt(await readContract(config, "balance", stellarAddress(owner)) as bigint | number | string);
+  if (current >= FUND_UNITS) {
+    return { owner, accountCreated: false, needsTrustline: false, funded: false, alreadyFunded: true,
+      amount: FUND_AMOUNT, balance: (Number(current) / 1_000_000).toFixed(2) };
+  }
+  const last = recentFunding.get(owner);
+  if (last !== undefined && now - last < COOLDOWN_MS) {
+    throw new Error("Test funds were requested recently. Wait a few minutes, then try again.");
+  }
+
+  fundingInFlight.add(owner);
+  try {
+    const client = newStellarRpc(config.rpcUrl);
+    const muxed = muxedDepositAddress(config.vault, accountId);
+    const source = await retryTransient(() => client.getAccount(treasury.publicKey()));
+    const operation = new Contract(config.vault).call(
+      "deposit",
+      Address.fromString(treasury.publicKey()).toScVal(),
+      Address.fromString(muxed).toScVal(),
+      i128(FUND_UNITS),
+    );
+    const draft = new TransactionBuilder(source, { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+      .addOperation(operation).setTimeout(180).build();
+    const simulation = await retryTransient(() => client.simulateTransaction(draft));
+    if (rpc.Api.isSimulationRestore(simulation)) throw new Error("The test treasury needs archived state restored.");
+    if (!rpc.Api.isSimulationSuccess(simulation)) throw new Error("The test treasury could not fund this account. Try again shortly.");
+    const assembled = rpc.assembleTransaction(draft, simulation).build();
+    assembled.sign(treasury);
+    const hash = Buffer.from(assembled.hash()).toString("hex");
+    const submitted = await retryTransient(() => client.sendTransaction(assembled));
+    if (submitted.status === "ERROR") throw new Error("Stellar rejected the test-funds deposit.");
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const receipt = await client.getTransaction(hash).catch(() => undefined);
+      if (receipt?.status === "SUCCESS") {
+        recentFunding.set(owner, now);
+        return { owner, accountCreated: false, needsTrustline: false, funded: true, alreadyFunded: false,
+          amount: FUND_AMOUNT, balance: (Number(current + FUND_UNITS) / 1_000_000).toFixed(2) };
+      }
+      if (receipt?.status === "FAILED") throw new Error("The test-funds deposit failed on Stellar.");
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+    }
+    throw new Error("The test-funds deposit is still confirming. Try again in a moment.");
+  } finally {
+    fundingInFlight.delete(owner);
+  }
+}
+
 /**
  * Testnet onboarding only. The endpoint creates a missing account through
  * Friendbot, then sends a small amount of Circle Testnet USDC from the
  * explicitly configured test treasury. It never handles real funds.
  */
 export async function requestTestFunds(owner: string, now = Date.now()): Promise<TestFundsResult> {
+  const treasury = treasuryKey();
+  if (!treasury) throw new Error("Test funds are not configured on this deployment.");
+  if (StrKey.isValidContract(owner)) return requestVaultTestFunds(owner, treasury, now);
   if (!StrKey.isValidEd25519PublicKey(owner)) {
     throw new Error("Test funds support Stellar wallet accounts. Passkey accounts are funded through the vault.");
   }
   if (fundingInFlight.has(owner)) {
     throw new Error("Test funds are already being prepared for this wallet. Wait a moment, then try again.");
   }
-  const treasury = treasuryKey();
-  if (!treasury) throw new Error("Test funds are not configured on this deployment.");
   const server = new Horizon.Server(HORIZON_URL);
   server.httpClient.defaults.timeout = 20_000;
   let account = await loadAccount(server, owner);

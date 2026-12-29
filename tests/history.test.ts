@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { downsampleHistory, historyInterval, mergeHistory, parseExternalHistory, parseHistoryRange, priceDelta } from "../src/lib/history.ts";
-import { loadMarketHistory, snapshotMarket } from "../src/server/market-history.ts";
+import { loadMarketHistory, resetMarketHistoryCacheForTests, snapshotMarket } from "../src/server/market-history.ts";
 
 test("history payloads accept both Polymarket response shapes and reject invalid prices", () => {
   const points = parseExternalHistory({ data: [
@@ -28,6 +28,7 @@ test("range parsing and sampling are bounded", () => {
 });
 
 test("history resolves a missing CLOB token from the source and survives a cold journal", async (t) => {
+  resetMarketHistoryCacheForTests();
   const original = globalThis.fetch;
   const now = Math.floor(Date.now() / 1_000);
   globalThis.fetch = (async (input: string | URL | Request) => {
@@ -47,6 +48,7 @@ test("history resolves a missing CLOB token from the source and survives a cold 
 });
 
 test("history returns an empty stored series instead of throwing when upstreams fail", async (t) => {
+  resetMarketHistoryCacheForTests();
   const original = globalThis.fetch;
   globalThis.fetch = (async () => { throw new Error("offline"); }) as typeof fetch;
   t.after(() => { globalThis.fetch = original; });

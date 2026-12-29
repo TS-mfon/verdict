@@ -26,8 +26,8 @@ export async function POST(request: Request) {
       : Response.json({ error: "Invalid test-funds request." }, { status: 400 });
   }
   if (!owner) return Response.json({ error: "Connect a Stellar wallet first." }, { status: 400 });
-  if (!StrKey.isValidEd25519PublicKey(owner)) {
-    return Response.json({ error: "Test funds support a valid Stellar account." }, { status: 400 });
+  if (!StrKey.isValidEd25519PublicKey(owner) && !StrKey.isValidContract(owner)) {
+    return Response.json({ error: "Test funds support a valid Stellar account or passkey smart account." }, { status: 400 });
   }
   try {
     return Response.json(await requestTestFunds(owner));
@@ -37,7 +37,10 @@ export async function POST(request: Request) {
     if (/requested recently/i.test(message)) {
       return Response.json({ error: message }, { status: 429, headers: { "Retry-After": "600" } });
     }
-    if (/cannot fund itself|valid Stellar wallet/i.test(message)) {
+    if (/Register your passkey account/i.test(message)) {
+      return Response.json({ error: message }, { status: 409 });
+    }
+    if (/cannot fund itself|valid Stellar wallet|valid Stellar account/i.test(message)) {
       return Response.json({ error: message }, { status: 400 });
     }
     return Response.json({ error: message || "Test funds are temporarily unavailable." }, { status: 503 });

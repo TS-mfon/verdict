@@ -42,7 +42,16 @@ The core invariant is simple: **publish the rules first, let the source decide, 
 
 ### Browse, price, and take a side
 
-Discovery follows the useful parts of Polymarket's model without imitating an order book:
+The landing page at `/` is built for discovery and conversion, in the spirit of Polymarket:
+
+- A sticky header keeps **Connect wallet**, primary navigation, and a search box focused with `/` one click away.
+- A category rail with live counts filters the board in place.
+- The featured market pairs the question and YES/NO shortcuts with a hoverable one-week probability chart, volume, liquidity, and close time.
+- **Hot topics** and a responsive market grid keep volume, sparklines, source odds, and YES/NO buttons on screen at every width.
+- Clicking a card, or a YES/NO shortcut, opens the auth modal with the selected market and side carried through. After connecting, the trader lands directly on that market (or the market index) instead of hunting for it.
+- Email sign-up/sign-in, passkey creation/unlock, and Stellar wallet connection sit side by side in the modal.
+
+Discovering and pricing a market follows the useful parts of Polymarket's model without imitating an order book:
 
 - Search, filter, sort, watch, and deep-link into every market.
 - Browse Polymarket-style categories with counts, source artwork, 24-hour volume, and liquidity.
@@ -84,6 +93,10 @@ A plain transfer to the contract without the registered ID is not credited.
 ### Optional passkey smart account
 
 The app includes an opt-in passkey flow with sponsored Stellar transactions through the Stellar smart-account SDK. It is disabled by default (`NEXT_PUBLIC_SMART_ACCOUNTS=false`) and is not audited for production custody. The same smart account can sign one-tap withdrawals inside the Telegram Mini App: `POST /api/telegram/miniapp/session` verifies the signed `initData` (600-second freshness, private-chat only), binds it to the linked Verdict owner, and returns the public config. The Mini App only unlocks the exact smart-account contract linked to that Telegram chat, so a different passkey is rejected and the Telegram operator grant never includes withdrawal authority.
+
+### Email sign-up with a permanent deposit address
+
+Setting server-only `NEON_AUTH_BASE_URL` enables the email path in the auth modal. Sign-up and sign-in use Neon Auth (password or email OTP); Verdict stores only a hash of its own HttpOnly session token in the shared journal. After verifying the email, the user creates a passkey smart account, Verdict registers it with `register(owner)` on the shared vault, reads the returned account ID, and derives the permanent `W…` muxed deposit address. Returning email users unlock the same smart account with their passkey. Email alone never moves funds: every withdrawal still requires the passkey. When `NEON_AUTH_BASE_URL` is unset, the modal keeps the email option visible but disabled with an explanation, while wallet and passkey auth continue to work.
 
 ### GenLayer is treated as final
 
@@ -263,7 +276,9 @@ Machine-readable receipts live in [`artifacts/deployments`](artifacts/deployment
 
 ```text
 src/app/                 Next.js pages and API routes
-src/app/landing.tsx      Interactive product dive and live market catalog
+src/app/landing.tsx      Polymarket-style discovery landing and live market catalog
+src/app/landing-market-card.tsx Featured market, market tiles, and probability charts
+src/app/auth-modal.tsx   Wallet, email OTP, passkey onboarding, and deposit address
 src/app/glass-hero.tsx   Smoked-glass market index and settlement explainer
 src/app/market-board.tsx Discovery, filters, search, watchlist
 src/app/market-detail.tsx Rules, quotes, trade/claim ticket
@@ -307,7 +322,7 @@ Open <http://localhost:3000>.
 
 Local routes:
 
-- `/` — interactive dive and live market board
+- `/` — Polymarket-style discovery landing with featured chart, categories, search, and market grid
 - `/markets` — market catalog
 - `/markets/[id]` — rules, quote, trade, claim/refund
 - `/portfolio` — deposit, payment link, withdrawal, position preview
@@ -339,6 +354,7 @@ Start from [`.env.example`](.env.example). Never commit `.env.local`, private ke
 | CCTP | `BASE_SEPOLIA_RPC_URL`, `ARBITRUM_SEPOLIA_RPC_URL`, `CCTP_EVM_RELAYER_KEY` |
 | Worker timing | `WORKER_SETTLE_SECONDS`, `WORKER_WATCH_HORIZON_SECONDS`, `WORKER_WATCH_SECONDS` |
 | GitHub wake | `GITHUB_REPOSITORY`, `GITHUB_DISPATCH_TOKEN`, `APP_ORIGIN` |
+| Email auth (Neon Auth) | `NEON_AUTH_BASE_URL` (server-only; leave blank to disable email and keep wallet/passkey auth) |
 | Market sync | `POLYMARKET_SYNC_LIMIT`, `POLYMARKET_SYNC_IDS`, `MARKET_SYNC_CREATE`, `POLYMARKET_AMM_SEED_USDC` |
 | Test faucet | `STELLAR_TEST_USER_SECRET` (Testnet treasury only) |
 | Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_OFFSET_PATH` |
@@ -419,9 +435,9 @@ python3 -B -m unittest discover -s contracts/genlayer/tests
 | Check | Current result |
 | --- | --- |
 | TypeScript typecheck | clean |
-| Unit / integration | 186 passing |
-| Chromium E2E | 27 passing |
-| Interactive UI agent | 8 scenarios, 37 steps, 0 findings |
+| Unit / integration | 190 passing |
+| Chromium E2E | 30 passing |
+| Interactive UI agent | 8 scenarios, 39 steps, 0 findings |
 | Backend/API agent | 65 probes, 0 failed |
 | Production build | clean |
 | Production dependency audit | 0 vulnerabilities |
@@ -434,7 +450,7 @@ The [`audit ledger`](artifacts/audit-report.md) records fixed bugs, failure trac
 
 ### Browser and API agents
 
-`npm run ui-agent` launches a disposable local app and drives real Chromium journeys: landing motion, keyboard controls, malformed and valid trades, settlement, deposits, payment links, withdrawals, curator creation, failed relay recovery, delayed configuration, and phone layout. It checks console errors, failed requests, overflow, duplicate IDs, accessible names, image alt text, and expected user-visible outcomes.
+`npm run ui-agent` launches a disposable local app and drives real Chromium journeys: the discovery landing, feature chart, category rail, keyboard search, wallet/email/passkey auth modal, market intent, malformed and valid trades, settlement, deposits, payment links, withdrawals, curator creation, failed relay recovery, delayed configuration, and phone layout. It checks console errors, failed requests, overflow, duplicate IDs, accessible names, image alt text, and expected user-visible outcomes.
 
 `npm run backend-agent` starts isolated Stellar, Circle, and GitHub fixtures and probes publication, replay, owner scoping, imports, fees, wake coalescing, rate limits, concurrent abuse, journal integrity, and secret leaks.
 

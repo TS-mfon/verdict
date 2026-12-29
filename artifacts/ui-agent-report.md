@@ -1,24 +1,25 @@
 # Verdict UI agent report
 
-Generated: 2026-12-17T23:29:39.096Z
+Generated: 2026-12-29T04:07:05.988Z
 Target: http://127.0.0.1:3121
 
 ## Summary
 
 - Scenarios: **8**
-- Steps: **37** (37 passed, 0 failed)
+- Steps: **39** (39 passed, 0 failed)
 - Findings: **0**
 
 ## landing-desktop
 
 Viewport: 1440x960
 
-- PASS — Open landing and see the dive: Canvas dive and chapter headline rendered.
-- PASS — Scroll hint reaches the product story: Page moved to y=787.
-- PASS — Pause, wheel-steer, and resume without scrolling the document: Pause state recovered and wheel did not scroll.
-- PASS — Wheel capture leaves a persistent navigation escape hatch: After the first wheel gesture the scroll hint fades while wheel steering remains captured. The navigation Markets link must stay visible as the way out.
-- PASS — Every chapter button changes the headline: All six chapter jumps updated the chapter state.
-- PASS — Arrow-key steering works: 02 / Address: dive position 3.44 → 2.96
+- PASS — Open the discovery landing: Header, featured market, topic rail, and market cards rendered.
+- PASS — Featured chart and hot topics render without clipping: Featured probability chart and hot topics are readable.
+- PASS — Category rail filters the market grid: Category "Other 1" filtered the market grid.
+- PASS — Keyboard search focuses, filters, and clears: Search shortcut, filter, and Escape reset work.
+- PASS — Connect wallet exposes wallet, email, and passkey auth: All three onboarding paths are available.
+- PASS — Email auth switches between signup and sign-in: Signup and sign-in forms are reachable from the landing.
+- PASS — Market card and side buttons carry trading intent: Card and YES actions open auth with the selected market.
 
 Screenshots:
 - `test-results/ui-agent/landing-desktop-landing.png`
@@ -31,7 +32,7 @@ Viewport: 1440x1050
 - PASS — Shatter the index into the settlement explainer: Five-step settlement view visible.
 - PASS — Escape closes the settlement explainer: Escape hid the explainer and returned focus to How settlement works.
 - PASS — Back returns focus to the index control: Focus returned to How settlement works.
-- PASS — Reopen the explainer and use the board link: Board reached at y=59.
+- PASS — Reopen the explainer and use the board link: Board reached at y=63.
 - PASS — Keyboard search shortcut and clear: Search focused, empty state shown, Escape cleared.
 - PASS — Watch, filter, reload, and keep the watchlist: Watchlist survived reload.
 - PASS — Open a market and copy its share link: Share link copied.
@@ -99,7 +100,8 @@ Viewport: 1280x900
 
 Viewport: 390x844
 
-- PASS — Open landing on a phone: Phone landing is readable.
+- PASS — Open discovery landing on a phone: Phone landing shows discovery, featured market, and cards.
+- PASS — Phone market intent opens a fitting auth dialog: Auth dialog fits at 364px wide.
 - PASS — Open markets and shatter the index on a phone: Mobile explainer opens and reassembles.
 - PASS — Search and open a card on a phone: Market detail is usable at 390px.
 - PASS — Phone portfolio connect state fits: Portfolio connect state rendered.

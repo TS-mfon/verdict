@@ -223,7 +223,7 @@ test("account lookup errors are visible before a deposit reaches wallet approval
 test("open market prices refresh while the catalog stays on screen", async ({ page }) => {
   const fixture = await connectFixture(page, "Amm");
   await page.clock.install();
-  await page.goto("/");
+  await page.goto("/markets");
   await expect(page.getByRole("link", { name: "Yes 50¢" })).toBeVisible();
   fixture.reprice(30_000_000n);
   await page.clock.fastForward(15_000);

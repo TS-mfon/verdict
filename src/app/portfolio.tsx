@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowDownLeft, ArrowUpRight, Fingerprint, Link2, Settings, Wallet } from "lucide-react";
 import { useRef, useState } from "react";
-import { scValToNative } from "@stellar/stellar-sdk";
+import { StrKey, scValToNative } from "@stellar/stellar-sdk";
 import { formatUsdc } from "../lib/amounts.ts";
 import { CCTP_ROUTES, stellarExplorer } from "../lib/config.ts";
 import { type PublicWithdrawal } from "../lib/public.ts";
@@ -25,7 +25,7 @@ function usePaymentAddress() {
     const owner = stellarAddress(address);
     const existing = await readContract(config, "account_id", owner) as bigint | null;
     if (existing) return muxedDepositAddress(config.vault, BigInt(existing));
-    if (config.testFunds) await ensureTestWallet(config, address);
+    if (config.testFunds && !StrKey.isValidContract(address)) await ensureTestWallet(config, address);
     const receipt = await transact("register", "Account setup", owner);
     const value = receipt.returnValue ? scValToNative(receipt.returnValue) : await readContract(config, "account_id", owner);
     if (typeof value !== "bigint" || value <= 0n) throw new Error("Your account is being set up. Try again shortly.");
@@ -34,7 +34,7 @@ function usePaymentAddress() {
 }
 
 function DepositForm({ recipient }: { recipient?: string }) {
-  const { config, owner, connect, transact, busy, reportError, publishNotice } = useSession();
+  const { config, owner, connect, transact, busy, reportError, publishNotice, refreshAccount } = useSession();
   const ensureAddress = usePaymentAddress();
   const [amount, setAmount] = useState("");
   const [working, setWorking] = useState(false);
@@ -49,7 +49,7 @@ function DepositForm({ recipient }: { recipient?: string }) {
     request.current = true;
     setWorking(true);
     try {
-      if (!recipient && config.testFunds) await ensureTestWallet(config, owner);
+      if (!recipient && config.testFunds && !StrKey.isValidContract(owner)) await ensureTestWallet(config, owner);
       const address = recipient ?? await ensureAddress(owner);
       const target = verifyMuxedDeposit(address, config.vault);
       await transact("deposit", recipient ? "Payment" : "Deposit", stellarAddress(owner), target, i128(units));
@@ -67,7 +67,9 @@ function DepositForm({ recipient }: { recipient?: string }) {
     if (funding) return;
     setFunding(true);
     try {
+      if (StrKey.isValidContract(owner)) await ensureAddress(owner);
       const result = await ensureTestWallet(config, owner);
+      if (StrKey.isValidContract(owner) && (result.funded || result.alreadyFunded)) refreshAccount();
       publishNotice({ message: result.funded
         ? `${result.amount} test USDC added to your wallet. You can deposit now.`
         : result.alreadyFunded ? "Your wallet already has test USDC." : "Your test wallet is ready." });
@@ -77,12 +79,13 @@ function DepositForm({ recipient }: { recipient?: string }) {
   }
 
   return <div className="form-grid">
+    {owner && StrKey.isValidContract(owner) && <p className="subtle passkey-funding-note">Your passkey account has sponsored Stellar fees. “Get 50 test USDC” credits your vault balance immediately, or send USDC to your permanent deposit address below.</p>}
     <label>Amount in USDC<input value={amount} inputMode="decimal" placeholder="0.00" disabled={working || !!busy}
       onChange={event => setAmount(event.target.value)} /></label>
     <div className="presets" aria-label="Common amounts">{[5, 10, 25].map(value => <button className="button" key={value}
       disabled={working || !!busy} onClick={() => setAmount(String(value))}>{value} USDC</button>)}</div>
     {!recipient && config.testFunds && <button type="button" className="button test-usdc-button" disabled={!!busy || funding}
-      onClick={() => void addTestUsdc()}>{funding ? "Preparing test wallet…" : "Get 50 test USDC"}</button>}
+      onClick={() => void addTestUsdc()}>{funding ? "Preparing test funds…" : "Get 50 test USDC"}</button>}
     <button className="button primary full" disabled={!!busy || working || funding || (!!owner && units === 0n)}
       onClick={() => void fund()}>{owner ? recipient ? "Send payment" : "Add funds" : "Connect account"}</button>
     {!recipient && <details><summary>Need test USDC?</summary>

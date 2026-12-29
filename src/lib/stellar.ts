@@ -102,7 +102,16 @@ function transaction(account: Account, operation: xdr.Operation) {
 
 export async function prepareOperation(client: rpc.Server, source: string, operation: xdr.Operation) {
   await assertTestnet(client);
-  const draft = transaction(await retryTransient(() => client.getAccount(source)), operation);
+  let sourceAccount: Account;
+  try {
+    sourceAccount = await retryTransient(() => client.getAccount(source));
+  } catch (error) {
+    if (error instanceof Error && /Account not found/i.test(error.message)) {
+      throw new Error("This wallet is not active on Stellar Testnet yet. Add test funds first, then try again.");
+    }
+    throw error;
+  }
+  const draft = transaction(sourceAccount, operation);
   const simulation = await retryTransient(() => client.simulateTransaction(draft));
   if (rpc.Api.isSimulationRestore(simulation)) throw new Error("This operation needs archived Stellar state restored.");
   if (!rpc.Api.isSimulationSuccess(simulation)) throw new Error("Stellar could not prepare this transaction. Check the market, balance, and wallet trustline.");

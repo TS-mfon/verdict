@@ -48,6 +48,8 @@ test("dust and extreme pools do not replace the imported source quote", () => {
   assert.deepEqual(meaningfulMarketFigures({ ...pools, kind: "Pooled" }), { yes: 30, no: 70 });
   assert.equal(meaningfulMarketFigures({ ...pools, kind: "Pooled", collateral: 100_000n }), null);
   assert.equal(meaningfulMarketFigures({ ...pools, kind: "Amm", noReserve: 0n }), null);
+  assert.equal(meaningfulMarketFigures({ ...pools, kind: "Amm", yesTotal: 0n, noTotal: 0n }), null);
+  assert.deepEqual(meaningfulMarketFigures({ ...pools, kind: "Amm", yesTotal: 1n, noTotal: 0n }), { yes: 80, no: 20 });
 });
 
 test("discovery handles closed and settled markets, sorting and search without mutating source data", () => {

@@ -4,11 +4,14 @@ import pg from "pg";
 import type { MarketMetadata } from "../lib/market-metadata.ts";
 import type { PortfolioTrade } from "../lib/portfolio.ts";
 import {
+  EmailOwnerTakenError,
   JournalDeploymentMismatch,
   hash32,
   sha256,
   withdrawalKey,
   type Cursor,
+  type EmailAccount,
+  type EmailSessionRecord,
   type Market,
   type MarketData,
   type MarketPricePoint,
@@ -155,6 +158,23 @@ const SCHEMA = `
     PRIMARY KEY (vault, tx_hash)
   );
   CREATE INDEX IF NOT EXISTS portfolio_trades_owner ON portfolio_trades (vault, owner, observed_at);
+  CREATE TABLE IF NOT EXISTS email_accounts (
+    email TEXT PRIMARY KEY,
+    auth_user_id TEXT NOT NULL,
+    name TEXT,
+    owner TEXT UNIQUE,
+    account_id TEXT,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS email_sessions (
+    token_hash TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS email_sessions_email ON email_sessions (email);
+  CREATE INDEX IF NOT EXISTS email_sessions_expiry ON email_sessions (expires_at);
 `;
 
 function publicWithdrawal(withdrawal: Withdrawal): PublicWithdrawal {
@@ -503,6 +523,73 @@ export class PostgresJournal implements JournalStore {
       FROM profiles WHERE telegram_chat_id = $1
     `, [chatId]);
     return rows.rows[0];
+  }
+
+  async saveEmailAccount(input: { email: string; authUserId: string; name?: string }) {
+    const now = Math.floor(Date.now() / 1_000);
+    await this.query(`
+      INSERT INTO email_accounts (email, auth_user_id, name, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $4)
+      ON CONFLICT (email) DO UPDATE SET auth_user_id = EXCLUDED.auth_user_id,
+        name = COALESCE(EXCLUDED.name, email_accounts.name), updated_at = EXCLUDED.updated_at
+    `, [input.email, input.authUserId, input.name ?? null, now]);
+  }
+
+  async getEmailAccount(email: string): Promise<EmailAccount | undefined> {
+    const rows = await this.query<EmailAccount>(`
+      SELECT email, auth_user_id AS "authUserId", name, owner, account_id AS "accountId",
+        created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+      FROM email_accounts WHERE email = $1
+    `, [email]);
+    return rows.rows[0];
+  }
+
+  async bindEmailOwner(email: string, owner: string, accountId: string): Promise<EmailAccount> {
+    const now = Math.floor(Date.now() / 1_000);
+    try {
+      return await this.transaction(async (client) => {
+        const account = await client.query<{ email: string }>(
+          "SELECT email FROM email_accounts WHERE email = $1 FOR UPDATE", [email]);
+        if (!account.rows[0]) throw new Error("Email account not found.");
+        const taken = await client.query<{ email: string }>(
+          "SELECT email FROM email_accounts WHERE owner = $1 AND email <> $2", [owner, email]);
+        if (taken.rows[0]) throw new EmailOwnerTakenError();
+        const updated = await client.query<EmailAccount>(`
+          UPDATE email_accounts SET owner = $1, account_id = $2, updated_at = $3 WHERE email = $4
+          RETURNING email, auth_user_id AS "authUserId", name, owner, account_id AS "accountId",
+            created_at::double precision AS "createdAt", updated_at::double precision AS "updatedAt"
+        `, [owner, accountId, now, email]);
+        return updated.rows[0]!;
+      });
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && String(error.code) === "23505") {
+        throw new EmailOwnerTakenError();
+      }
+      throw error;
+    }
+  }
+
+  async createEmailSession(tokenHash: string, email: string, expiresAt: number) {
+    const now = Math.floor(Date.now() / 1_000);
+    await this.transaction(async (client) => {
+      await client.query("DELETE FROM email_sessions WHERE expires_at <= $1", [now]);
+      await client.query("INSERT INTO email_sessions (token_hash, email, expires_at, created_at) VALUES ($1, $2, $3, $4)",
+        [tokenHash, email, expiresAt, now]);
+    });
+  }
+
+  async getEmailSession(tokenHash: string, now = Math.floor(Date.now() / 1_000)): Promise<EmailSessionRecord | undefined> {
+    const rows = await this.query<EmailSessionRecord>(`
+      SELECT a.email, a.auth_user_id AS "authUserId", a.name, a.owner, a.account_id AS "accountId",
+        s.expires_at::double precision AS "expiresAt"
+      FROM email_sessions s JOIN email_accounts a ON a.email = s.email
+      WHERE s.token_hash = $1 AND s.expires_at > $2
+    `, [tokenHash, now]);
+    return rows.rows[0];
+  }
+
+  async deleteEmailSession(tokenHash: string) {
+    await this.query("DELETE FROM email_sessions WHERE token_hash = $1", [tokenHash]);
   }
 
   async enqueueTelegramUpdate(updateId: number, payload: string, now = Date.now()): Promise<TelegramEnqueueState> {

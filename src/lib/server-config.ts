@@ -14,6 +14,7 @@ export function publicConfig(): AppConfig {
     operator: StrKey.isValidEd25519PublicKey(operator) ? operator : "",
     rpcUrl: process.env.NEXT_PUBLIC_STELLAR_RPC_URL || TESTNET_RPC,
     testFunds: Boolean(process.env.STELLAR_TEST_USER_SECRET?.trim()),
+    emailAuth: Boolean(process.env.NEON_AUTH_BASE_URL?.trim()),
     genlayerExplorer: process.env.GENLAYER_NETWORK === "studionet" || process.env.GENLAYER_NETWORK === "studio-dev"
       ? "" : "https://explorer-bradbury.genlayer.com/tx/0x",
     smartAccount: {

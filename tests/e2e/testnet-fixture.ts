@@ -268,7 +268,7 @@ export async function connectFixture(page: Page, kind: "Amm" | "Pooled", registe
     await route.fulfill({ json: { jsonrpc: "2.0", id: requestId, result }, headers: { "access-control-allow-origin": "*" } });
   });
   return {
-    sent, approvals, withdrawalFees, vault,
+    sent, approvals, withdrawalFees, vault, rpcUrl,
     settle: (value: "YES" | "NO") => { outcome = value; },
     declineNext: () => { decline = true; },
     deliver: () => { delivered = true; },

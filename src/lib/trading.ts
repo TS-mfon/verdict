@@ -25,12 +25,14 @@ export function marketFigures(pool: Pool | null) {
 
 /**
  * Dust in a fresh pool can otherwise print a misleading 0¢ / 100¢ quote.
- * Until the pool has at least one USDC of collateral and a non-extreme price,
- * the imported source quote is the better public figure.
+ * An untraded AMM seed also sits at an artificial 50/50 until the first
+ * order. Until the pool has real activity, collateral, and a non-extreme
+ * price, the imported source quote is the better public figure.
  */
 export function meaningfulMarketFigures(pool: Pool | null, minimumCollateral = 1_0000000n) {
   const figures = marketFigures(pool);
   if (!figures || !pool || pool.collateral < minimumCollateral) return null;
+  if (pool.kind === "Amm" && pool.yesTotal === 0n && pool.noTotal === 0n) return null;
   return figures.yes > 0 && figures.yes < 100 ? figures : null;
 }
 

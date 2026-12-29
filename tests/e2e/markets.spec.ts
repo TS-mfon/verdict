@@ -26,7 +26,7 @@ test("filter and search the catalog, then open a tradable market and switch to s
     fixture("1", "Pooled", "Will North win the final?"),
     fixture("2", "Amm", "Will Harbor win on Saturday?"),
   ] }));
-  await page.goto("/");
+  await page.goto("/markets");
   await expect(page.getByRole("heading", { name: "Prediction markets" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Will North/ })).toBeVisible();
   await page.keyboard.press("/");
