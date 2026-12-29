@@ -156,7 +156,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
   const isActiveOwner = useCallback((address: string) => !!address && activeWallet.current === address, []);
 
-  const setConnected = useCallback((address: string, mode: "extension" | "passkey" = "extension") => {
+  const setConnected = useCallback((address: string, mode: "extension" | "passkey") => {
     activeWallet.current = address;
     setOwner(address);
     setWalletMode(mode);
@@ -190,20 +190,20 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [config, emailSession?.owner, owner, setConnected]);
 
   useEffect(() => {
-    if (!owner) return;
+    if (!owner || walletMode !== "extension") return;
     let active = true;
     let checking = false;
     function update(address: string, message: string) {
       if (active && isActiveOwner(owner)) {
-        setConnected(address);
+        setConnected(address, "extension");
         setNotice({ message, error: true });
       }
     }
     async function refreshWallet() {
-      if (checking || !isActiveOwner(owner)) return;
+      if (checking || !isActiveOwner(owner) || operationInProgress.current) return;
       checking = true;
       try {
-        const address = walletMode === "passkey" ? await existingPasskey(config) : await existingWallet();
+        const address = await existingWallet();
         if (address !== owner) update(address, address
           ? "Your wallet account changed. Review your request again." : "Reconnect your wallet to continue.");
       } catch (error) {
@@ -214,7 +214,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     const timer = setInterval(refreshWallet, 3_000);
     return () => { active = false; clearInterval(timer); };
-  }, [config, isActiveOwner, owner, setConnected, walletMode]);
+  }, [isActiveOwner, owner, setConnected, walletMode]);
 
   useEffect(() => {
     if (!owner || !config.vault) return;
@@ -321,7 +321,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       void requestWorkerWake(method);
       return receipt;
     } catch (error) {
-      if (error instanceof WalletAccountChangedError && isActiveOwner(owner)) setConnected(error.address);
+      if (error instanceof WalletAccountChangedError && isActiveOwner(owner)) setConnected(error.address, walletMode);
       const reason = error instanceof Error ? error.message : "";
       const waiting = /^Confirmation is pending\. Check Stellar transaction ([a-f0-9]{64})/.exec(reason);
       if (waiting) {

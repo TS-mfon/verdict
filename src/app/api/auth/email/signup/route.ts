@@ -1,5 +1,5 @@
 import { emailJsonBody, emailFailure } from "../../../../../server/email-auth-http.ts";
-import { appOrigin, assertSameOrigin, sessionCookie, signUpEmail } from "../../../../../server/email-auth.ts";
+import { assertSameOrigin, sessionCookie, signUpEmail } from "../../../../../server/email-auth.ts";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -12,7 +12,7 @@ export async function POST(request: Request) {
       email: typeof body.email === "string" ? body.email : "",
       password: typeof body.password === "string" ? body.password : "",
       name: typeof body.name === "string" ? body.name : "",
-    }, appOrigin(request));
+    });
     if (result.verificationRequired) {
       return Response.json({ verificationRequired: true, email: result.email, session: null }, { headers: { "Cache-Control": "no-store" } });
     }

@@ -106,7 +106,7 @@ test("email signup, OTP verification, session reads, sign-out, and origin checks
   assert.equal(signupBody.session.email, "ada@example.com");
   assert.equal(signupBody.session.linked, false);
   const signupCall = calls.find(call => call.url.endsWith("/sign-up/email"));
-  assert.equal(signupCall?.body.callbackURL, "https://verdict.test");
+  assert.equal(signupCall ? "callbackURL" in signupCall.body : false, false);
   const firstCookie = cookiePair(signup);
   assert.match(firstCookie, /^verdict_email_session=/);
 
@@ -117,20 +117,20 @@ test("email signup, OTP verification, session reads, sign-out, and origin checks
 
   const sent = await otpSendRoute.POST(new Request("http://localhost/api/auth/email/otp/send", {
     method: "POST", headers: { "content-type": "application/json", ...origin },
-    body: JSON.stringify({ email: "ada@example.com" }),
+    body: JSON.stringify({ email: "ada@example.com", purpose: "signin" }),
   }));
   assert.equal(sent.status, 200);
   assert.equal(calls.find(call => call.url.endsWith("/email-otp/send-verification-otp"))?.body.type, "sign-in");
 
   const wrongCode = await otpVerifyRoute.POST(new Request("http://localhost/api/auth/email/otp/verify", {
     method: "POST", headers: { "content-type": "application/json", ...origin },
-    body: JSON.stringify({ email: "ada@example.com", otp: "000000" }),
+    body: JSON.stringify({ email: "ada@example.com", otp: "000000", purpose: "signin" }),
   }));
   assert.equal(wrongCode.status, 400);
 
   const verified = await otpVerifyRoute.POST(new Request("http://localhost/api/auth/email/otp/verify", {
     method: "POST", headers: { "content-type": "application/json", ...origin },
-    body: JSON.stringify({ email: "ada@example.com", otp: "123456" }),
+    body: JSON.stringify({ email: "ada@example.com", otp: "123456", purpose: "signin" }),
   }));
   assert.equal(verified.status, 200);
   const verifiedCookie = cookiePair(verified);
@@ -161,6 +161,95 @@ test("email signup, OTP verification, session reads, sign-out, and origin checks
     headers: { cookie: verifiedCookie },
   }));
   assert.equal((await after.json() as { session: EmailSession | null }).session, null);
+});
+
+test("signup OTP verifies the email and completes a session with the retained password", async (t) => {
+  const previous = { ...process.env };
+  const originalFetch = globalThis.fetch;
+  resetEmailEnvironment();
+  process.env.APP_DB_PATH = ":memory:";
+  process.env.NEXT_PUBLIC_STELLAR_VAULT = vault;
+  process.env.NEON_AUTH_BASE_URL = "https://auth.neon.test";
+  process.env.APP_ORIGIN = "https://verdict.test";
+  const { forgetSharedJournal } = await import("../src/server/shared-journal.ts");
+  forgetSharedJournal();
+
+  const directExchange = ["upstream", "verified"].join("-");
+  const passwordExchange = ["upstream", "password"].join("-");
+  const signupPassphrase = ["correct", "horse"].join(" ");
+  const calls: UpstreamCall[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+    calls.push({ url, body });
+    if (url.endsWith("/sign-up/email")) {
+      if (body.email === "callback@example.com") {
+        return Response.json({ code: "INVALID_CALLBACK_URL", message: "Invalid callbackURL" }, { status: 400 });
+      }
+      return Response.json({ user: { id: "u2", email: "new@example.com", name: "New" } });
+    }
+    if (url.endsWith("/email-otp/send-verification-otp")) return Response.json({ success: true });
+    if (url.endsWith("/email-otp/verify-email")) {
+      if (body.otp === "111111") return Response.json({ status: true });
+      if (body.otp === "222222") return Response.json({ token: directExchange, user: { id: "u2", email: "new@example.com" } });
+      return Response.json({ code: "INVALID_OTP", message: "Invalid OTP" }, { status: 400 });
+    }
+    if (url.endsWith("/sign-in/email")) {
+      return Response.json({ token: passwordExchange, user: { id: "u2", email: "new@example.com" } });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  t.after(() => {
+    forgetSharedJournal();
+    process.env = previous;
+    globalThis.fetch = originalFetch;
+  });
+
+  const signupRoute = await import("../src/app/api/auth/email/signup/route.ts");
+  const otpSendRoute = await import("../src/app/api/auth/email/otp/send/route.ts");
+  const otpVerifyRoute = await import("../src/app/api/auth/email/otp/verify/route.ts");
+  const origin = { origin: "https://verdict.test" };
+
+  const callbackFailure = await signupRoute.POST(new Request("http://localhost/api/auth/email/signup", {
+    method: "POST", headers: { "content-type": "application/json", ...origin },
+    body: JSON.stringify({ email: "callback@example.com", password: signupPassphrase }),
+  }));
+  assert.equal(callbackFailure.status, 503);
+  assert.match((await callbackFailure.json() as { error: string }).error, /not configured/);
+
+  const signup = await signupRoute.POST(new Request("http://localhost/api/auth/email/signup", {
+    method: "POST", headers: { "content-type": "application/json", ...origin },
+    body: JSON.stringify({ email: "new@example.com", password: signupPassphrase, name: "New" }),
+  }));
+  assert.equal(signup.status, 200);
+  assert.equal((await signup.json() as { verificationRequired: boolean }).verificationRequired, true);
+  const signupCall = calls.find(call => call.url.endsWith("/sign-up/email") && call.body.email === "new@example.com");
+  assert.equal(signupCall ? "callbackURL" in signupCall.body : true, false);
+
+  const sent = await otpSendRoute.POST(new Request("http://localhost/api/auth/email/otp/send", {
+    method: "POST", headers: { "content-type": "application/json", ...origin },
+    body: JSON.stringify({ email: "new@example.com", purpose: "signup" }),
+  }));
+  assert.equal(sent.status, 200);
+  assert.equal(calls.at(-1)?.body.type, "email-verification");
+
+  const direct = await otpVerifyRoute.POST(new Request("http://localhost/api/auth/email/otp/verify", {
+    method: "POST", headers: { "content-type": "application/json", ...origin },
+    body: JSON.stringify({ email: "new@example.com", otp: "222222", purpose: "signup", password: signupPassphrase }),
+  }));
+  assert.equal(direct.status, 200);
+  assert.equal((await direct.json() as { session: EmailSession }).session.email, "new@example.com");
+  assert.equal(calls.filter(call => call.url.endsWith("/sign-in/email")).length, 0);
+
+  const fallback = await otpVerifyRoute.POST(new Request("http://localhost/api/auth/email/otp/verify", {
+    method: "POST", headers: { "content-type": "application/json", ...origin },
+    body: JSON.stringify({ email: "new@example.com", otp: "111111", purpose: "signup", password: signupPassphrase }),
+  }));
+  assert.equal(fallback.status, 200);
+  assert.equal((await fallback.json() as { session: EmailSession }).session.email, "new@example.com");
+  assert.match(cookiePair(fallback), /^verdict_email_session=/);
+  assert.equal(calls.filter(call => call.url.endsWith("/sign-in/email")).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith("/sign-in/email"))[0]?.body.password, signupPassphrase);
 });
 
 function resetEmailEnvironment() {

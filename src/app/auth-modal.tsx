@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, Check, Copy, Fingerprint, Loader2, Mail, ShieldCheck, Wallet, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { StrKey, scValToNative } from "@stellar/stellar-sdk";
-import { emailNameProblem, emailProblem, normalizeEmail, passwordProblem, type EmailSession } from "../lib/email-auth.ts";
+import { emailNameProblem, emailProblem, normalizeEmail, passwordProblem, type EmailOtpPurpose, type EmailSession } from "../lib/email-auth.ts";
 import { readContract, stellarAddress } from "../lib/stellar.ts";
 import { ensureTestWallet } from "../lib/test-funds.ts";
 import { getJson, useSession } from "./shell.tsx";
@@ -29,6 +29,7 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const workingRef = useRef(false);
+  const otpInFlight = useRef(false);
   const {
     config, configPending, owner, busy, connect, connectPasskey, passkeyAvailable, emailSession, refreshEmailSession,
     transact, publishNotice, refreshAccount,
@@ -39,6 +40,7 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [otp, setOtp] = useState("");
+  const [otpPurpose, setOtpPurpose] = useState<EmailOtpPurpose>("signup");
   const [otpSending, setOtpSending] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
@@ -59,6 +61,8 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
     setFundNote("");
     setCreatedOwner("");
     setOtp("");
+    setOtpPurpose("signup");
+    otpInFlight.current = false;
     if (emailSession?.owner) {
       setResult(emailSession);
       setEmail(emailSession.email);
@@ -153,21 +157,27 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
     } finally { setWorking(false); }
   }
 
-  async function sendOtp(targetEmail = email, automatic = false) {
+  async function sendOtp(targetEmail = email, automatic = false, purpose: EmailOtpPurpose = otpPurpose) {
     const normalized = normalizeEmail(targetEmail);
     if (emailProblem(normalized)) { setError(emailProblem(normalized)); return; }
-    if (otpSending || working) return;
+    if (otpInFlight.current) return;
+    otpInFlight.current = true;
     setOtpSending(true);
     setError("");
     try {
       await getJson<{ sent: boolean }>("/api/auth/email/otp/send", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: normalized }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: normalized, purpose }),
       });
-      setInfo(`We sent a 6-digit code to ${normalized}. Enter it below to verify your email and continue.`);
+      setInfo(purpose === "signup"
+        ? `We sent a 6-digit verification code to ${normalized}. Enter it below to finish creating your account.`
+        : `We sent a 6-digit sign-in code to ${normalized}. Enter it below to continue.`);
       if (!automatic) setInfo(previous => previous + " A fresh code was just sent.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "We could not send a verification code. Try again.");
-    } finally { setOtpSending(false); }
+    } finally {
+      otpInFlight.current = false;
+      setOtpSending(false);
+    }
   }
 
   async function submitEmail(event: FormEvent) {
@@ -186,9 +196,10 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
       if (response.verificationRequired) {
         setEmail(normalized);
         setOtp("");
+        setOtpPurpose("signup");
         setMode("verify");
-        setInfo("Check your inbox for a verification code or link. Enter the code below to continue.");
-        void sendOtp(normalized, true);
+        setInfo(`Sending a verification code to ${normalized}…`);
+        await sendOtp(normalized, true, "signup");
         return;
       }
       if (!response.session) throw new Error("Email sign-in did not return a session.");
@@ -213,7 +224,12 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
     try {
       const response = await getJson<{ session: EmailSession | null }>("/api/auth/email/otp/verify", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: normalized, otp: code }),
+        body: JSON.stringify({
+          email: normalized,
+          otp: code,
+          purpose: otpPurpose,
+          ...(otpPurpose === "signup" ? { password } : {}),
+        }),
       });
       if (!response.session) throw new Error("That code was accepted but sign-in did not complete. Try again.");
       setResult(response.session);
@@ -393,7 +409,7 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
           {working ? <><Loader2 size={16} className="spin" /> Verifying…</> : "Verify email & continue"}
         </button>
         <div className="auth-verify-actions">
-          <button type="button" className="text-link plain-button" disabled={busyNow} onClick={() => void sendOtp(email)}>
+          <button type="button" className="text-link plain-button" disabled={busyNow} onClick={() => void sendOtp(email, false, otpPurpose)}>
             {otpSending ? "Sending…" : "Resend code"}
           </button>
           <button type="button" className="text-link plain-button" disabled={busyNow} onClick={() => { setMode("email"); setEmailMode("signin"); setError(""); }}>

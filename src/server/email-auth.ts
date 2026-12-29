@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { StrKey } from "@stellar/stellar-sdk";
-import { EMAIL_SESSION_COOKIE, emailNameProblem, emailProblem, normalizeEmail, passwordProblem, type EmailSession } from "../lib/email-auth.ts";
+import { EMAIL_SESSION_COOKIE, emailNameProblem, emailProblem, normalizeEmail, passwordProblem, type EmailOtpPurpose, type EmailSession } from "../lib/email-auth.ts";
 import { publicConfig } from "../lib/server-config.ts";
 import { muxedDepositAddress, readContract, stellarAddress } from "../lib/stellar.ts";
 import { EmailOwnerTakenError, type EmailAccount, type EmailSessionRecord } from "./journal.ts";
@@ -23,40 +23,15 @@ function authBase() {
   return value;
 }
 
-function validOrigin(value: string | undefined) {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The origin verification links should return to. Hosted deployments pin this
- * with APP_ORIGIN; previews and local runs fall back to the request host so a
- * signup never sends users to the Neon Auth domain by accident.
- */
-export function appOrigin(request?: Request) {
-  const configured = validOrigin(process.env.APP_ORIGIN?.trim());
-  if (configured) return configured;
-  if (!request) return "";
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  const proto = request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
-  if (host) {
-    const forwarded = validOrigin(`${proto}://${host}`);
-    if (forwarded) return forwarded;
-  }
-  return validOrigin(request.url) ?? "";
-}
-
 function upstreamError(status: number, payload: AuthPayload | null): EmailAuthError {
   const code = String(payload?.code ?? "");
   const message = String(payload?.message ?? "");
   const combined = `${code} ${message}`;
   if (status === 429) return new EmailAuthError("Too many attempts. Wait a minute and try again.", 429);
   if (/INVALID_ORIGIN|MISSING_OR_NULL_ORIGIN/i.test(combined)) {
+    return new EmailAuthError("Email sign-in is not configured for this deployment.", 503);
+  }
+  if (/INVALID_CALLBACK_URL|invalid callbackurl/i.test(combined)) {
     return new EmailAuthError("Email sign-in is not configured for this deployment.", 503);
   }
   if (/INVALID_EMAIL_OR_PASSWORD|invalid email or password/i.test(combined)) {
@@ -76,6 +51,9 @@ function upstreamError(status: number, payload: AuthPayload | null): EmailAuthEr
   }
   if (/EMAIL_NOT_VERIFIED|email.*not.*verified/i.test(combined)) {
     return new EmailAuthError("Verify your email before signing in.", 403);
+  }
+  if (/EMAIL_ALREADY_VERIFIED|already verified/i.test(combined)) {
+    return new EmailAuthError("Your email is already verified.", 409);
   }
   if (/INVALID_EMAIL|invalid email/i.test(combined)) return new EmailAuthError("Enter a valid email address.", 400);
   return new EmailAuthError(status >= 500 ? "Email sign-in is temporarily unavailable." : "We could not complete email sign-in. Try again.", status >= 500 ? 503 : 400);
@@ -150,17 +128,15 @@ async function createSession(account: { email: string; authUserId: string; name?
   return { token: raw, expiresAt, session: publicEmailSession(saved) };
 }
 
-export async function signUpEmail(input: { email: string; password: string; name?: string }, callbackURL?: string) {
+export async function signUpEmail(input: { email: string; password: string; name?: string }) {
   const email = normalizeEmail(input.email);
   const name = (input.name ?? "").trim().replace(/\s+/g, " ");
   const problem = emailProblem(email) || passwordProblem(input.password) || emailNameProblem(name);
   if (problem) throw new EmailAuthError(problem, 400);
-  const returnTo = validOrigin(callbackURL) ?? validOrigin(process.env.APP_ORIGIN) ?? `${authBase()}/`;
   const payload = await neonAuth("/sign-up/email", {
     email,
     password: input.password,
     name: name || email.split("@")[0],
-    callbackURL: returnTo,
     rememberMe: true,
   });
   const user = fromAuthUser(payload);
@@ -176,20 +152,41 @@ export async function signInEmail(input: { email: string; password: string }) {
   return createSession(fromAuthUser(payload));
 }
 
-export async function sendEmailLoginCode(input: { email: string }) {
+export function emailOtpPurpose(value: unknown): EmailOtpPurpose {
+  if (value === "signup" || value === "signin") return value;
+  if (value === undefined || value === null || value === "") return "signin";
+  throw new EmailAuthError("Invalid verification request.", 400);
+}
+
+export async function sendEmailCode(input: { email: string; purpose?: EmailOtpPurpose }) {
   const email = normalizeEmail(input.email);
   const problem = emailProblem(email);
   if (problem) throw new EmailAuthError(problem, 400);
-  await neonAuth("/email-otp/send-verification-otp", { email, type: "sign-in" });
+  const type = input.purpose === "signup" ? "email-verification" : "sign-in";
+  await neonAuth("/email-otp/send-verification-otp", { email, type });
   return { sent: true };
 }
 
-export async function verifyEmailLoginCode(input: { email: string; otp: string }) {
+export async function verifyEmailCode(input: { email: string; otp: string; purpose?: EmailOtpPurpose; password?: string }) {
   const email = normalizeEmail(input.email);
   const otp = input.otp.trim();
   const problem = emailProblem(email);
   if (problem) throw new EmailAuthError(problem, 400);
   if (!/^\d{4,8}$/.test(otp)) throw new EmailAuthError("Enter the numeric code from your email.", 400);
+  if (input.purpose === "signup") {
+    let verified: AuthPayload | undefined;
+    try {
+      verified = await neonAuth("/email-otp/verify-email", { email, otp });
+    } catch (error) {
+      const alreadyVerified = error instanceof EmailAuthError && /already verified/i.test(error.message);
+      if (!alreadyVerified || !input.password) throw error;
+    }
+    if (verified?.token && verified.user) return createSession(fromAuthUser(verified));
+    if (!input.password) {
+      throw new EmailAuthError("Your email is verified. Sign in with your password to continue.", 401);
+    }
+    return signInEmail({ email, password: input.password });
+  }
   const payload = await neonAuth("/sign-in/email-otp", { email, otp });
   if (!payload.token) throw new EmailAuthError("That code was accepted but sign-in did not complete. Try signing in with your password.", 401);
   return createSession(fromAuthUser(payload));

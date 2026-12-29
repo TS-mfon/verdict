@@ -1,5 +1,7 @@
 export const EMAIL_SESSION_COOKIE = "verdict_email_session";
 
+export type EmailOtpPurpose = "signup" | "signin";
+
 export type EmailSession = {
   email: string;
   name?: string;

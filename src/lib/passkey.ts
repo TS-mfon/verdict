@@ -57,8 +57,16 @@ export async function createPasskey(config: AppConfig, userName: string): Promis
   const smart = smartConfig(config);
   if (!smart.relayerUrl) throw new Error("Sponsored passkey accounts need a configured relayer.");
   const kit = await getKit(config);
-  const result = await kit.createWallet("Verdict", userName.trim() || "Verdict trader", { autoSubmit: true });
+  const result = await kit.createWallet("Verdict", userName.trim() || "Verdict trader", {
+    autoSubmit: true,
+    forceMethod: "relayer",
+  });
   if (!StrKey.isValidContract(result.contractId)) throw new Error("The passkey account did not return a valid contract address.");
+  if (!result.submitResult?.success) {
+    const detail = result.submitResult && !result.submitResult.success ? result.submitResult.error.message : "";
+    if (detail) console.error("Sponsored passkey deployment failed.", detail.slice(0, 200));
+    throw new Error("We could not sponsor your passkey account. Try again in a moment.");
+  }
   rememberWalletMode("passkey");
   return { owner: result.contractId, mode: "passkey" };
 }
@@ -175,15 +183,20 @@ export async function smartWalletOperation(
   const smart = smartConfig(config);
   if (!config.vault) throw new Error("Trading is unavailable right now.");
   if (!StrKey.isValidContract(owner)) throw new Error("Reconnect your passkey account.");
-  const kit = await getKit(config);
-  if (kit.contractId !== owner) throw new Error("Your passkey account changed. Reconnect and review the request again.");
+  if (!smart.relayerUrl) throw new Error("Sponsored transactions are not configured for this deployment.");
 
   const key = operationKey(owner, method, args);
   const pending = readPending(key);
   if (pending) {
     stage?.("confirming");
     if (Date.now() < pending.expiresAt * 1000) {
-      const receipt = await confirmPasskeyReceipt(config, pending.hash);
+      let receipt: Awaited<ReturnType<typeof confirmPasskeyReceipt>>;
+      try {
+        receipt = await confirmPasskeyReceipt(config, pending.hash);
+      } catch (error) {
+        if (error instanceof Error && /The Stellar transaction failed/.test(error.message)) localStorage.removeItem(key);
+        throw error;
+      }
       localStorage.removeItem(key);
       const submission: SignedWalletOperation = { txHash: pending.hash, envelope: "", expiresAt: pending.expiresAt };
       await record?.(submission);
@@ -205,8 +218,11 @@ export async function smartWalletOperation(
     }
   }
 
+  const kit = await getKit(config);
+  if (kit.contractId !== owner) await unlockPasskeyForOwner(config, owner);
+
   stage?.("approve");
-  const result = await kit.executeAndSubmit(config.vault, method, args);
+  const result = await kit.executeAndSubmit(config.vault, method, args, { forceMethod: "relayer" });
   if (!result.success) throw new Error(result.error.message || "The passkey account could not complete this request.");
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
   localStorage.setItem(key, JSON.stringify({ hash: result.hash, expiresAt } satisfies PendingPasskeyOperation));

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29T04:07:05.988Z",
+  "generatedAt": "2026-12-29T11:44:10.272Z",
   "target": "http://127.0.0.1:3121",
   "scenarios": [
     {
@@ -188,105 +188,105 @@
       "action": "Open the discovery landing",
       "status": "pass",
       "detail": "Header, featured market, topic rail, and market cards rendered.",
-      "ms": 1492
+      "ms": 1435
     },
     {
       "scenario": "landing-desktop",
       "action": "Featured chart and hot topics render without clipping",
       "status": "pass",
       "detail": "Featured probability chart and hot topics are readable.",
-      "ms": 20
+      "ms": 28
     },
     {
       "scenario": "landing-desktop",
       "action": "Category rail filters the market grid",
       "status": "pass",
       "detail": "Category \"Other 1\" filtered the market grid.",
-      "ms": 483
+      "ms": 512
     },
     {
       "scenario": "landing-desktop",
       "action": "Keyboard search focuses, filters, and clears",
       "status": "pass",
       "detail": "Search shortcut, filter, and Escape reset work.",
-      "ms": 89
+      "ms": 90
     },
     {
       "scenario": "landing-desktop",
       "action": "Connect wallet exposes wallet, email, and passkey auth",
       "status": "pass",
       "detail": "All three onboarding paths are available.",
-      "ms": 88
+      "ms": 86
     },
     {
       "scenario": "landing-desktop",
       "action": "Email auth switches between signup and sign-in",
       "status": "pass",
       "detail": "Signup and sign-in forms are reachable from the landing.",
-      "ms": 497
+      "ms": 468
     },
     {
       "scenario": "landing-desktop",
       "action": "Market card and side buttons carry trading intent",
       "status": "pass",
       "detail": "Card and YES actions open auth with the selected market.",
-      "ms": 1114
+      "ms": 1179
     },
     {
       "scenario": "markets-desktop",
       "action": "Open the glass market index",
       "status": "pass",
       "detail": "Hero metrics and heading rendered.",
-      "ms": 1372
+      "ms": 1344
     },
     {
       "scenario": "markets-desktop",
       "action": "Shatter the index into the settlement explainer",
       "status": "pass",
       "detail": "Five-step settlement view visible.",
-      "ms": 130
+      "ms": 137
     },
     {
       "scenario": "markets-desktop",
       "action": "Escape closes the settlement explainer",
       "status": "pass",
       "detail": "Escape hid the explainer and returned focus to How settlement works.",
-      "ms": 263
+      "ms": 166
     },
     {
       "scenario": "markets-desktop",
       "action": "Back returns focus to the index control",
       "status": "pass",
       "detail": "Focus returned to How settlement works.",
-      "ms": 978
+      "ms": 1200
     },
     {
       "scenario": "markets-desktop",
       "action": "Reopen the explainer and use the board link",
       "status": "pass",
       "detail": "Board reached at y=63.",
-      "ms": 1377
+      "ms": 1341
     },
     {
       "scenario": "markets-desktop",
       "action": "Keyboard search shortcut and clear",
       "status": "pass",
       "detail": "Search focused, empty state shown, Escape cleared.",
-      "ms": 168
+      "ms": 166
     },
     {
       "scenario": "markets-desktop",
       "action": "Watch, filter, reload, and keep the watchlist",
       "status": "pass",
       "detail": "Watchlist survived reload.",
-      "ms": 1110
+      "ms": 1066
     },
     {
       "scenario": "markets-desktop",
       "action": "Open a market and copy its share link",
       "status": "pass",
       "detail": "Share link copied.",
-      "ms": 972
+      "ms": 970
     },
     {
       "scenario": "markets-desktop",
@@ -300,119 +300,119 @@
       "action": "Connect a wallet and open the trade ticket",
       "status": "pass",
       "detail": "Wallet connected and balance shown.",
-      "ms": 1365
+      "ms": 1368
     },
     {
       "scenario": "trading-desktop",
       "action": "Reject non-positive and malformed amounts",
       "status": "pass",
       "detail": "Invalid amounts stay disabled.",
-      "ms": 362
+      "ms": 359
     },
     {
       "scenario": "trading-desktop",
       "action": "Review and buy an AMM position",
       "status": "pass",
       "detail": "Purchase confirmed and position updated.",
-      "ms": 242
+      "ms": 231
     },
     {
       "scenario": "trading-desktop",
       "action": "Sell part of the position",
       "status": "pass",
       "detail": "Sale confirmed.",
-      "ms": 244
+      "ms": 221
     },
     {
       "scenario": "trading-desktop",
       "action": "Add test funds link carries the user to funding",
       "status": "pass",
       "detail": "Funding surface reached.",
-      "ms": 188
+      "ms": 173
     },
     {
       "scenario": "settlement-desktop",
       "action": "Buy a share before the result",
       "status": "pass",
       "detail": "Position opened with a confirmed Stellar purchase.",
-      "ms": 1487
+      "ms": 1501
     },
     {
       "scenario": "settlement-desktop",
       "action": "Settled winner can collect the payout",
       "status": "pass",
       "detail": "Winning payout confirmed and the settled state is visible.",
-      "ms": 1040
+      "ms": 1057
     },
     {
       "scenario": "portfolio-desktop",
       "action": "Connect and add funds from the UI",
       "status": "pass",
       "detail": "Deposit confirmed.",
-      "ms": 1361
+      "ms": 1343
     },
     {
       "scenario": "portfolio-desktop",
       "action": "Create and copy a payment link",
       "status": "pass",
       "detail": "http://127.0.0.1:3121/pay/WADQOBYH…",
-      "ms": 71
+      "ms": 69
     },
     {
       "scenario": "portfolio-desktop",
       "action": "Review a Stellar withdrawal",
       "status": "pass",
       "detail": "Stellar withdrawal signed and confirmed.",
-      "ms": 276
+      "ms": 285
     },
     {
       "scenario": "portfolio-desktop",
       "action": "Active funding tabs stay open when selected again",
       "status": "pass",
       "detail": "Repeated selection kept the withdrawal form open.",
-      "ms": 290
+      "ms": 299
     },
     {
       "scenario": "portfolio-desktop",
       "action": "Switch to an explicit CCTP destination and return without losing balance",
       "status": "pass",
       "detail": "Base route loaded with balance intact.",
-      "ms": 62
+      "ms": 52
     },
     {
       "scenario": "portfolio-desktop",
       "action": "Cross-chain dust is rejected before approval",
       "status": "pass",
       "detail": "The 1 USDC floor is explained and enforced in the review flow.",
-      "ms": 19
+      "ms": 18
     },
     {
       "scenario": "portfolio-desktop",
       "action": "Confirm a CCTP withdrawal and follow delivery",
       "status": "pass",
       "detail": "Base delivery reached MINTED with both receipts.",
-      "ms": 8126
+      "ms": 8111
     },
     {
       "scenario": "curator-desktop",
       "action": "Connect the curator and validate the form",
       "status": "pass",
       "detail": "8 required fields prevented submission.",
-      "ms": 1340
+      "ms": 1289
     },
     {
       "scenario": "curator-desktop",
       "action": "Create a market and open its page",
       "status": "pass",
       "detail": "Created market link points to /markets/2.",
-      "ms": 467
+      "ms": 347
     },
     {
       "scenario": "curator-desktop",
       "action": "Retry a failed worker relay without duplicating the market",
       "status": "pass",
       "detail": "Relay failure stayed retryable and the retry cleared the warning.",
-      "ms": 292
+      "ms": 414
     },
     {
       "scenario": "config-latency",
@@ -426,35 +426,35 @@
       "action": "Open discovery landing on a phone",
       "status": "pass",
       "detail": "Phone landing shows discovery, featured market, and cards.",
-      "ms": 1290
+      "ms": 1268
     },
     {
       "scenario": "mobile",
       "action": "Phone market intent opens a fitting auth dialog",
       "status": "pass",
       "detail": "Auth dialog fits at 364px wide.",
-      "ms": 139
+      "ms": 134
     },
     {
       "scenario": "mobile",
       "action": "Open markets and shatter the index on a phone",
       "status": "pass",
       "detail": "Mobile explainer opens and reassembles.",
-      "ms": 2315
+      "ms": 2323
     },
     {
       "scenario": "mobile",
       "action": "Search and open a card on a phone",
       "status": "pass",
       "detail": "Market detail is usable at 390px.",
-      "ms": 276
+      "ms": 479
     },
     {
       "scenario": "mobile",
       "action": "Phone portfolio connect state fits",
       "status": "pass",
       "detail": "Portfolio connect state rendered.",
-      "ms": 995
+      "ms": 1018
     }
   ],
   "findings": []
