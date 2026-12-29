@@ -41,6 +41,7 @@
     "viem": "2.58.10"
   },
   "overrides": {
+    "axios": "1.23.0",
     "@stellar/varial-sdk": {
       "semver": "7.8.6"
     }
