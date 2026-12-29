@@ -249,7 +249,7 @@ The Telegram Mini App (`/tg/withdraw`) is the owner-authorized withdrawal path. 
 - Reads live, open binary markets from Polymarket Gamma.
 - Creates a Stellar AMM market for each unseen source event through the curator.
 - Refreshes mutable display metadata and price snapshots without rewriting the committed question or rules.
-- **Never deletes earlier markets when a new batch arrives.** The production catalog currently has **36 live markets** (33 AMM, 3 pooled), and retention across hourly syncs is covered by regression tests and live Postgres checks.
+- **Never deletes earlier markets when a new batch arrives.** The production catalog currently holds **43 indexed markets (41 open: 38 AMM, 3 pooled; 2 settled)**, and retention across hourly syncs is covered by regression tests and live Postgres checks.
 
 ---
 
@@ -368,7 +368,7 @@ The more markets Verdict resolves and the more distribution partners it connects
 
 Verdict is a **working testnet product**, not a slide deck. What currently runs:
 
-- **36 live testnet markets** on the V2 vault: 33 AMM, 3 pooled, across economy, politics, culture, sports, crypto, tech, and world categories.
+- **43 indexed testnet markets** on the V2 vault (41 open: 38 AMM, 3 pooled), across economy, politics, culture, sports, crypto, tech, and world categories.
 - **V2 vault deployed and verified** on Stellar Testnet at `CAO43G2CZNXZYRVNE2VBEYNAFX6GDTLNTTI32U5XFOQLOR6PHG65VXZU`.
 - **Muxed deposit addresses** verified live: registration, deposit, and distinct per-user `W…` addresses.
 - **Scoped operator trading** verified live: operator buy and sell, with withdrawal and privileged methods rejected by the contract.
@@ -415,13 +415,13 @@ Verdict is a **working testnet product**, not a slide deck. What currently runs:
 | Milestone | Status | Exit evidence |
 | --- | --- | --- |
 | V2 vault with muxed deposit addresses | **Implemented** | Live Stellar Testnet deployment; registration and deposit transactions verified |
-| AMM and pooled markets | **Implemented** | 36 live testnet markets; trading, selling, claims, and LP accounting covered by tests |
+| AMM and pooled markets | **Implemented** | 43 indexed testnet markets (41 open); trading, selling, claims, and LP accounting covered by tests |
 | GenLayer resolver + automatic settlement worker | **Implemented and tested** | Finalized GenLayer review on V1; worker settlement loop and retry invariants covered by tests; live V2 settlement pending a closing market |
 | Telegram command center + scoped operator | **Implemented** | Live bot, webhook, outbox, drain job, operator grant and revocation tests |
 | Server-backed portfolio ledger | **Implemented** | Verified Stellar receipt indexing, idempotent persistence, cross-device cost basis, API + route tests |
 | Outbound CCTP withdrawals | **Implemented and fixture-tested** | Burn, attestation, destination mint, nonce/receipt checks; live end-to-end withdrawal pending |
 | Passkey smart accounts + sponsored transactions + Mini App withdrawals | **Implemented/opt-in** | Production config enabled; session/unlock/fallback E2E tests; hosted Telegram client acceptance test pending |
-| Hourly Polymarket catalog sync + retention | **Implemented** | 36 live markets; retention regression tests and live Postgres verification |
+| Hourly Polymarket catalog sync + retention | **Implemented** | 43 indexed markets; retention regression tests and live Postgres verification |
 | Inbound CCTP deposits | **Planned** | EVM → Stellar one-step arrival flow |
 | Independent security audit | **Planned** | Third-party review of vault, passkey flow, worker, and CCTP path |
 | Mainnet readiness | **Planned** | Audit, monitoring, legal/compliance review, incident response |
@@ -509,7 +509,7 @@ Verdict is a **working testnet product**, not a slide deck. What currently runs:
 - GitHub: https://github.com/TS-mfon/verdict
 - Telegram: https://t.me/verdictmarketbot
 
-Production was last verified at commit `3a1c823`, returning **36 open markets** (33 AMM, 3 pooled). GitHub Actions `Verify`, `Verdict settlement worker`, `Polymarket catalog sync`, and `Production keepalive` are passing.
+Production was last verified on 2026-12-29, returning **43 indexed markets (41 open: 38 AMM, 3 pooled)**. GitHub Actions `Verify`, `Verdict settlement worker`, `Polymarket catalog sync`, and `Production keepalive` are passing.
 
 ### Contracts and accounts
 
