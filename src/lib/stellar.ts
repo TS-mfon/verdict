@@ -84,7 +84,7 @@ export function verifyMuxedDeposit(value: string, vault: string) {
 }
 
 function server(url: string) {
-  return new rpc.Server(url, { timeout: 12_000, allowHttp: new URL(url).protocol === "http:" });
+  return new rpc.Server(url, { timeout: 25_000, allowHttp: new URL(url).protocol === "http:" });
 }
 
 export async function assertTestnet(client: rpc.Server) {
@@ -139,9 +139,31 @@ export async function readContract(config: AppConfig, method: string, ...args: x
   if (!config.vault) throw new Error("The Stellar Testnet vault is not configured.");
   const reader = new Account(config.curator || USDC_ISSUER, "0");
   const operation = new Contract(config.vault).call(method, ...args);
-  const response = await server(config.rpcUrl).simulateTransaction(transaction(reader, operation));
+  const response = await retryTransient(
+    () => server(config.rpcUrl).simulateTransaction(transaction(reader, operation)),
+    4,
+    900,
+  );
   if (!rpc.Api.isSimulationSuccess(response) || !response.result) throw new Error("Stellar could not return the vault state.");
   return scValToNative(response.result.retval) as unknown;
+}
+
+/** Read a fresh ledger value without waiting for an archived simulation snapshot. */
+export async function readContractFresh(config: AppConfig, method: string, ...args: xdr.ScVal[]) {
+  if (!config.vault) throw new Error("The Stellar Testnet vault is not configured.");
+  const client = server(config.rpcUrl);
+  const reader = new Account(config.curator || USDC_ISSUER, "0");
+  const operation = new Contract(config.vault).call(method, ...args);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const response = await retryTransient(() => client.simulateTransaction(transaction(reader, operation)), 3, 500);
+    if (!rpc.Api.isSimulationSuccess(response) || !response.result) {
+      throw new Error("Stellar could not return the vault state.");
+    }
+    const value = scValToNative(response.result.retval) as unknown;
+    if (value !== null && value !== undefined) return value;
+    await new Promise(resolve => setTimeout(resolve, 1_100));
+  }
+  return null;
 }
 
 export type VaultAccount = { id: bigint; balance: bigint };

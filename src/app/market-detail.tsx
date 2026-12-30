@@ -138,11 +138,12 @@ function Rules({ market, chain }: { market: PublicMarket; chain: ChainMarket | n
 function Ticket({ initialSide, market, chain, position }: {
   initialSide: Side; market: PublicMarket; chain: ChainMarket | null; position: MarketPosition;
 }) {
-  const { owner, busy, account, connect, transact, reportError } = useSession();
+  const { owner, busy, account, connect, transact, reportError, walletRestoring } = useSession();
   const [side, setSide] = useState<Side>(initialSide);
   const [action, setAction] = useState<TradeAction>("Buy");
   const [amount, setAmount] = useState("");
   const [reviewed, setReview] = useState<{ owner: string; termsHash: string; quote: NonNullable<ReturnType<typeof quoteTrade>> }>();
+  const [showConnect, setShowConnect] = useState(false);
   const trade = market.kind === "Amm";
   const selling = trade && action === "Sell";
   const input = parseTradeInput(amount);
@@ -163,11 +164,11 @@ function Ticket({ initialSide, market, chain, position }: {
 
   async function place() {
     if (!review) {
+      if (!owner) { setShowConnect(true); return; }
       if (quote && !insufficient) setReview({ owner, termsHash: market.termsHash, quote });
-      else if (!owner) await connect();
       return;
     }
-    if (!owner) { await connect(); return; }
+    if (!owner) { setShowConnect(true); return; }
     try {
       if (!chain || input <= 0n) throw new Error("Current market information is unavailable. Review your order again.");
       if (Date.now() >= market.closesAt * 1000 || outcome) throw new Error("Trading has closed for this market.");
@@ -183,6 +184,12 @@ function Ticket({ initialSide, market, chain, position }: {
     try { await transact(method, label, ...args()); }
     catch (error) { reportError(error, "We could not complete this request."); }
   }
+
+  useEffect(() => {
+    if (!showConnect || owner || walletRestoring) return;
+    setShowConnect(false);
+    void connect({ redirect: false, quiet: true }).catch(() => {});
+  }, [connect, owner, showConnect, walletRestoring]);
 
   return <aside className="panel trade-panel" id="order" aria-label="Market trading">
     <h2>{trade ? "Trade shares" : "Make a prediction"}</h2>
@@ -209,8 +216,8 @@ function Ticket({ initialSide, market, chain, position }: {
       </dl>}
       {!trade && <p className="subtle"><Info size={14} /> Payouts can change as people add to the pool.</p>}
       {insufficient && <p className="inline-error">{selling ? "You own fewer shares than this." : "Add funds to cover this amount."}</p>}
-      <button className="button primary full" disabled={!!busy || (owner ? !review && (!quote || insufficient) : !!amount && !quote)}
-        onClick={() => void place()}>{review ? owner ? selling ? "Confirm sale" : trade ? "Confirm purchase" : "Confirm prediction" : "Connect to continue"
+      <button className="button primary full" disabled={walletRestoring || !!busy || (owner ? !review && (!quote || insufficient) : !!amount && !quote)}
+        onClick={() => void place()}>{walletRestoring ? "Restoring account…" : review ? owner ? selling ? "Confirm sale" : trade ? "Confirm purchase" : "Confirm prediction" : "Connect to continue"
           : !quote && !owner ? "Connect account" : selling ? "Review sale" : trade ? "Review purchase" : "Review prediction"}</button>
       {review && <button className="text-link plain-button" disabled={!!busy} onClick={() => setReview(undefined)}>Edit amount</button>}
       {!selling && <Link href="/portfolio?view=add" className="text-link">Add test funds</Link>}

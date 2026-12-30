@@ -6,11 +6,87 @@ import type { SignedWalletOperation, WalletRecorder, WalletStage } from "./walle
 
 const preferenceKey = "verdict-wallet-mode";
 const pendingPrefix = "verdict-passkey-operation";
+const pendingCreateKey = "verdict-passkey-pending-create";
 let kitPromise: Promise<SmartAccountKit> | undefined;
 
 type SmartConfig = NonNullable<AppConfig["smartAccount"]>;
+type PendingPasskeyCreate = { credentialId: string; contractId: string; createdAt: number };
 
 export type PasskeySession = { owner: string; mode: "passkey" };
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) {
+    const cause = "cause" in error ? (error as Error & { cause?: unknown }).cause : undefined;
+    return [error.name, error.message, cause ? errorText(cause) : ""].filter(Boolean).join(" ");
+  }
+  return typeof error === "string" ? error : "";
+}
+
+function passkeyCeremonyError(error: unknown, action: "create" | "connect") {
+  const text = errorText(error).toLowerCase();
+  if (/notallowederror|cancelled|canceled|timed out|timeout|abort/.test(text)) {
+    return new Error(action === "create"
+      ? "Passkey creation was cancelled or timed out. Nothing was deployed. Try again when you are ready."
+      : "Passkey verification was cancelled or timed out. Try again.");
+  }
+  if (/not supported|webauthn_not_supported/.test(text)) {
+    return new Error("This browser does not support passkey accounts.");
+  }
+  if (/invalid config|missing config|configuration|not configured/.test(text)) {
+    return new Error("Passkey accounts are not configured correctly on this deployment.");
+  }
+  if (/not found on-chain|not been deployed|does not exist/.test(text)) {
+    return new Error("That passkey does not have a deployed account yet. Create or retry account setup first.");
+  }
+  return new Error(action === "create"
+    ? "We could not create a passkey. Try again."
+    : "We could not verify that passkey. Try again.");
+}
+
+function sponsorshipError(error: unknown) {
+  const text = errorText(error).toLowerCase();
+  if (/origin is not allowed|cors|cross-origin/.test(text)) {
+    return new Error("The sponsorship service rejected this website. Try again in a moment.");
+  }
+  if (/temporarily unavailable|unavailable|service unavailable/.test(text)) {
+    return new Error("The sponsorship service is temporarily unavailable. Try again in a moment.");
+  }
+  if (/rate|too many|429|busy|limit/.test(text)) {
+    return new Error("The sponsorship service is busy. Wait a moment and try again.");
+  }
+  if (/timed out|timeout|408|504/.test(text)) {
+    return new Error("The sponsorship service took too long to respond. Try again.");
+  }
+  if (/failed to fetch|fetch failed|network|offline|econn|enotfound|502|503|500/.test(text)) {
+    return new Error("Could not reach the sponsorship service. Check your connection and try again.");
+  }
+  if (/insufficient|balance|fund|pool/.test(text)) {
+    return new Error("The sponsorship pool is temporarily unavailable. Try again shortly.");
+  }
+  return new Error("We could not sponsor your passkey account. Try again in a moment.");
+}
+
+function readPendingCreate(): PendingPasskeyCreate | undefined {
+  try {
+    const value = JSON.parse(localStorage.getItem(pendingCreateKey) ?? "null") as Partial<PendingPasskeyCreate> | null;
+    return typeof value?.credentialId === "string" && value.credentialId
+      && typeof value.contractId === "string" && StrKey.isValidContract(value.contractId)
+      && Number.isSafeInteger(value.createdAt)
+      ? value as PendingPasskeyCreate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberPendingCreate(credentialId: string, contractId: string) {
+  try {
+    localStorage.setItem(pendingCreateKey, JSON.stringify({ credentialId, contractId, createdAt: Date.now() } satisfies PendingPasskeyCreate));
+  } catch { /* Storage may be unavailable; the passkey still fails safely. */ }
+}
+
+function clearPendingCreate() {
+  try { localStorage.removeItem(pendingCreateKey); } catch { /* Ignore disabled storage. */ }
+}
 
 function smartConfig(config: AppConfig): SmartConfig {
   const smart = config.smartAccount;
@@ -57,16 +133,72 @@ export async function createPasskey(config: AppConfig, userName: string): Promis
   const smart = smartConfig(config);
   if (!smart.relayerUrl) throw new Error("Sponsored passkey accounts need a configured relayer.");
   const kit = await getKit(config);
-  const result = await kit.createWallet("Verdict", userName.trim() || "Verdict trader", {
-    autoSubmit: true,
-    forceMethod: "relayer",
-  });
+
+  const pending = readPendingCreate();
+  if (pending) {
+    const stored = await kit.credentials.getAll().catch(() => []);
+    if (stored.some(credential => credential.credentialId === pending.credentialId)) {
+      let deployment: Awaited<ReturnType<typeof kit.credentials.deploy>> | undefined;
+      try {
+        deployment = await kit.credentials.deploy(pending.credentialId, { autoSubmit: true, forceMethod: "relayer" });
+      } catch (error) {
+        const detail = errorText(error);
+        if (/not found in storage/i.test(detail)) {
+          clearPendingCreate();
+        } else {
+          const existing = await kit.connectWallet({ credentialId: pending.credentialId, contractId: pending.contractId }).catch(() => null);
+          if (existing && existing.contractId === pending.contractId) {
+            clearPendingCreate();
+            rememberWalletMode("passkey");
+            return { owner: existing.contractId, mode: "passkey" };
+          }
+          console.error("Pending passkey deployment retry failed.", detail.slice(0, 300));
+          throw sponsorshipError(error);
+        }
+      }
+      if (deployment?.submitResult?.success) {
+        const connected = await kit.connectWallet({ credentialId: pending.credentialId, contractId: deployment.contractId }).catch(() => null);
+        if (!connected || connected.contractId !== deployment.contractId) {
+          throw new Error("Your passkey account deployed, but its session could not be restored. Reload and unlock it with your passkey.");
+        }
+        clearPendingCreate();
+        rememberWalletMode("passkey");
+        return { owner: connected.contractId, mode: "passkey" };
+      }
+      if (deployment) {
+        const detail = deployment.submitResult && !deployment.submitResult.success ? deployment.submitResult.error : undefined;
+        console.error("Sponsored passkey deployment retry failed.", errorText(detail).slice(0, 300));
+        const alreadyDeployed = await kit.connectWallet({ credentialId: pending.credentialId, contractId: pending.contractId }).catch(() => null);
+        if (alreadyDeployed && alreadyDeployed.contractId === pending.contractId) {
+          clearPendingCreate();
+          rememberWalletMode("passkey");
+          return { owner: alreadyDeployed.contractId, mode: "passkey" };
+        }
+        throw sponsorshipError(detail);
+      }
+    } else {
+      clearPendingCreate();
+    }
+  }
+
+  let result;
+  try {
+    result = await kit.createWallet("Verdict", userName.trim() || "Verdict trader", {
+      autoSubmit: true,
+      forceMethod: "relayer",
+    });
+  } catch (error) {
+    console.error("Passkey creation failed.", errorText(error).slice(0, 300));
+    throw passkeyCeremonyError(error, "create");
+  }
   if (!StrKey.isValidContract(result.contractId)) throw new Error("The passkey account did not return a valid contract address.");
   if (!result.submitResult?.success) {
-    const detail = result.submitResult && !result.submitResult.success ? result.submitResult.error.message : "";
-    if (detail) console.error("Sponsored passkey deployment failed.", detail.slice(0, 200));
-    throw new Error("We could not sponsor your passkey account. Try again in a moment.");
+    const detail = result.submitResult && !result.submitResult.success ? result.submitResult.error : undefined;
+    console.error("Sponsored passkey deployment failed.", errorText(detail).slice(0, 300));
+    rememberPendingCreate(result.credentialId, result.contractId);
+    throw sponsorshipError(detail);
   }
+  clearPendingCreate();
   rememberWalletMode("passkey");
   return { owner: result.contractId, mode: "passkey" };
 }
@@ -74,7 +206,13 @@ export async function createPasskey(config: AppConfig, userName: string): Promis
 export async function connectPasskey(config: AppConfig): Promise<PasskeySession> {
   if (!passkeySupported(config)) throw new Error("This browser does not support passkey accounts.");
   const kit = await getKit(config);
-  const result = await kit.connectWallet({ prompt: true });
+  let result;
+  try {
+    result = await kit.connectWallet({ prompt: true });
+  } catch (error) {
+    console.error("Passkey connection failed.", errorText(error).slice(0, 300));
+    throw passkeyCeremonyError(error, "connect");
+  }
   if (!result || !StrKey.isValidContract(result.contractId)) throw new Error("No passkey account was selected.");
   rememberWalletMode("passkey");
   return { owner: result.contractId, mode: "passkey" };
@@ -86,7 +224,8 @@ export async function existingPasskey(config: AppConfig, requireRemembered = tru
     const kit = await getKit(config);
     const result = await kit.connectWallet();
     return result && StrKey.isValidContract(result.contractId) ? result.contractId : "";
-  } catch {
+  } catch (error) {
+    console.warn("Passkey session restore failed.", errorText(error).slice(0, 300));
     return "";
   }
 }
@@ -105,10 +244,16 @@ export async function unlockPasskeyForOwner(config: AppConfig, owner: string): P
     rememberWalletMode("passkey");
     return owner;
   }
-  let result = await kit.connectWallet();
-  if (!result || result.contractId !== owner) {
-    if (result) await kit.disconnect().catch(() => {});
-    result = await kit.connectWallet({ prompt: true });
+  let result;
+  try {
+    result = await kit.connectWallet();
+    if (!result || result.contractId !== owner) {
+      if (result) await kit.disconnect().catch(() => {});
+      result = await kit.connectWallet({ prompt: true });
+    }
+  } catch (error) {
+    console.error("Passkey unlock failed.", errorText(error).slice(0, 300));
+    throw passkeyCeremonyError(error, "connect");
   }
   if (!result || !StrKey.isValidContract(result.contractId)) throw new Error("No passkey account was selected.");
   if (result.contractId !== owner) {

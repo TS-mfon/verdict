@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
 import { POST } from "../src/app/api/test-funds/route.ts";
+import { TEST_FUND_UNITS } from "../src/server/test-funds.ts";
 
 const vault = "CDUX3WSGZKO5D3QCEHH4J5X3SDZKO6SMNYG5P3FATCV7ISGQNWG3IM3M";
+
+test("test funding grants exactly 50 USDC in seven-decimal token units", () => {
+  assert.equal(TEST_FUND_UNITS, 500_000_000n);
+});
 
 function withEnvironment(secret: string | undefined) {
   const previous = { ...process.env };

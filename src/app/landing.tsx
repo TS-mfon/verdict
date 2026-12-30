@@ -228,10 +228,15 @@ export function Landing() {
     setAuthOpen(true);
   }
 
+  function navigate(url: string) {
+    window.dispatchEvent(new CustomEvent("verdict:navigation-start", { detail: { url } }));
+    router.push(url);
+  }
+
   function openMarket(market: PublicMarket, side?: "Yes" | "No") {
     if (owner) {
       const suffix = side ? `?side=${side.toLowerCase()}#order` : "";
-      router.push(`/markets/${market.id}${suffix}`);
+      navigate(`/markets/${market.id}${suffix}`);
       return;
     }
     openAuth({ marketId: market.id, question: market.terms.question, side });

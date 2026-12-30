@@ -5,7 +5,7 @@ import { ArrowRight, Check, Copy, Fingerprint, Loader2, Mail, ShieldCheck, Walle
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { StrKey, scValToNative } from "@stellar/stellar-sdk";
 import { emailNameProblem, emailProblem, normalizeEmail, passwordProblem, type EmailOtpPurpose, type EmailSession } from "../lib/email-auth.ts";
-import { readContract, stellarAddress } from "../lib/stellar.ts";
+import { readContractFresh, stellarAddress } from "../lib/stellar.ts";
 import { ensureTestWallet } from "../lib/test-funds.ts";
 import { getJson, useSession } from "./shell.tsx";
 
@@ -136,8 +136,8 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
     setWorking(true);
     setError("");
     try {
-      const address = await connect({ redirect: false });
-      if (!address) throw new Error("Wallet connection was cancelled or no account was returned.");
+      const address = await connect({ redirect: false, quiet: true, throwOnError: true });
+      if (!address) throw new Error("Wallet connection did not return an account.");
       complete(address);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Wallet connection failed.");
@@ -149,8 +149,8 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
     setWorking(true);
     setError("");
     try {
-      const address = await connectPasskey(create, { redirect: false, userName: email.trim() || "Verdict trader" });
-      if (!address) throw new Error(create ? "Passkey creation was cancelled." : "No passkey account was selected.");
+      const address = await connectPasskey(create, { redirect: false, quiet: true, throwOnError: true, userName: email.trim() || "Verdict trader" });
+      if (!address) throw new Error(create ? "Passkey creation did not complete." : "No passkey account was selected.");
       complete(address);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Passkey connection failed.");
@@ -250,16 +250,17 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
     try {
       let passkeyOwner = createdOwner;
       if (!passkeyOwner) {
-        const address = await connectPasskey(true, { redirect: false, userName: email.trim() || "Verdict trader" });
-        if (!address) throw new Error("Passkey creation was cancelled.");
+        const address = await connectPasskey(true, { redirect: false, quiet: true, throwOnError: true, userName: email.trim() || "Verdict trader" });
+        if (!address) throw new Error("Passkey creation did not complete.");
         passkeyOwner = address;
         setCreatedOwner(address);
       }
       if (!StrKey.isValidContract(passkeyOwner)) throw new Error("Your passkey account address is invalid.");
       const receipt = await transact("register", "Account setup", stellarAddress(passkeyOwner));
-      const value = receipt.returnValue
-        ? scValToNative(receipt.returnValue)
-        : await readContract(config, "account_id", stellarAddress(passkeyOwner));
+      const returned = receipt.returnValue ? scValToNative(receipt.returnValue) : undefined;
+      const value = typeof returned === "bigint" && returned > 0n
+        ? returned
+        : await readContractFresh(config, "account_id", stellarAddress(passkeyOwner)) as bigint | null;
       if (typeof value !== "bigint" || value <= 0n) throw new Error("Your vault account is still being prepared. Try again in a moment.");
       const bound = await getJson<{ session: EmailSession }>("/api/auth/email/owner", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ owner: passkeyOwner }),
@@ -278,7 +279,7 @@ export function AuthModal({ open, onClose, intent }: { open: boolean; onClose: (
     setWorking(true);
     setError("");
     try {
-      const address = await connectPasskey(false, { redirect: false, owner: result.owner });
+      const address = await connectPasskey(false, { redirect: false, quiet: true, throwOnError: true, owner: result.owner });
       if (!address) throw new Error("That passkey could not be unlocked on this device.");
       complete(address);
     } catch (reason) {

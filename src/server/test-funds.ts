@@ -1,4 +1,5 @@
 import { Address, Asset, BASE_FEE, Contract, Horizon, Keypair, Networks, Operation, StrKey, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import { STROOPS } from "../lib/amounts.ts";
 import { USDC_ISSUER } from "../lib/config.ts";
 import { retryTransient } from "../lib/retry.ts";
 import { i128, muxedDepositAddress, newStellarRpc, readContract, stellarAddress } from "../lib/stellar.ts";
@@ -6,7 +7,8 @@ import { i128, muxedDepositAddress, newStellarRpc, readContract, stellarAddress 
 const HORIZON_URL = "https://horizon-testnet.stellar.org";
 const FRIENDBOT_URL = "https://friendbot.stellar.org";
 const FUND_AMOUNT = "50";
-const FUND_UNITS = 50_0000000n;
+export const TEST_FUND_UNITS = 50n * STROOPS;
+const FUND_UNITS = TEST_FUND_UNITS;
 const COOLDOWN_MS = 10 * 60 * 1_000;
 const recentFunding = new Map<string, number>();
 const fundingInFlight = new Set<string>();
@@ -20,6 +22,11 @@ export type TestFundsResult = {
   amount: string;
   balance: string;
 };
+
+function displayBalance(units: bigint) {
+  const fraction = (units % STROOPS) / (STROOPS / 100n);
+  return `${units / STROOPS}.${fraction.toString().padStart(2, "0")}`;
+}
 
 function usdcBalance(account: Awaited<ReturnType<Horizon.Server["loadAccount"]>>) {
   return account.balances.find(balance =>
@@ -150,7 +157,7 @@ async function requestVaultTestFunds(owner: string, treasury: Keypair, now: numb
   const current = BigInt(await readContract(config, "balance", stellarAddress(owner)) as bigint | number | string);
   if (current >= FUND_UNITS) {
     return { owner, accountCreated: false, needsTrustline: false, funded: false, alreadyFunded: true,
-      amount: FUND_AMOUNT, balance: (Number(current) / 1_000_000).toFixed(2) };
+      amount: FUND_AMOUNT, balance: displayBalance(current) };
   }
   const last = recentFunding.get(owner);
   if (last !== undefined && now - last < COOLDOWN_MS) {
@@ -183,7 +190,7 @@ async function requestVaultTestFunds(owner: string, treasury: Keypair, now: numb
       if (receipt?.status === "SUCCESS") {
         recentFunding.set(owner, now);
         return { owner, accountCreated: false, needsTrustline: false, funded: true, alreadyFunded: false,
-          amount: FUND_AMOUNT, balance: (Number(current + FUND_UNITS) / 1_000_000).toFixed(2) };
+          amount: FUND_AMOUNT, balance: displayBalance(current + FUND_UNITS) };
       }
       if (receipt?.status === "FAILED") throw new Error("The test-funds deposit failed on Stellar.");
       await new Promise(resolve => setTimeout(resolve, 1_500));

@@ -7,6 +7,11 @@ export function publicConfig(): AppConfig {
   const relay = process.env.NEXT_PUBLIC_RELAYER_ADDRESS ?? "";
   const operator = process.env.NEXT_PUBLIC_OPERATOR_ADDRESS ?? "";
   const smartAccountEnabled = process.env.NEXT_PUBLIC_SMART_ACCOUNTS === "true";
+  const configuredRelayer = process.env.NEXT_PUBLIC_SMART_ACCOUNT_RELAYER_URL?.trim() ?? "";
+  // The SDF relayer only accepts its own allowlisted browser origins. Every
+  // browser request goes through the same-origin Vercel relay instead; the
+  // upstream URL remains server-only.
+  const relayerUrl = configuredRelayer.startsWith("/") ? configuredRelayer : "/api/relayer";
   return {
     vault: StrKey.isValidContract(vault) ? vault : "",
     curator: StrKey.isValidEd25519PublicKey(curator) ? curator : "",
@@ -23,7 +28,7 @@ export function publicConfig(): AppConfig {
       accountWasmHash: process.env.NEXT_PUBLIC_SMART_ACCOUNT_WASM_HASH || SMART_ACCOUNT_DEFAULTS.accountWasmHash,
       webauthnVerifier: process.env.NEXT_PUBLIC_WEBAUTHN_VERIFIER || SMART_ACCOUNT_DEFAULTS.webauthnVerifier,
       ed25519Verifier: process.env.NEXT_PUBLIC_ED25519_VERIFIER || SMART_ACCOUNT_DEFAULTS.ed25519Verifier,
-      relayerUrl: process.env.NEXT_PUBLIC_SMART_ACCOUNT_RELAYER_URL || SMART_ACCOUNT_DEFAULTS.relayerUrl,
+      relayerUrl: smartAccountEnabled ? relayerUrl : undefined,
     },
   };
 }

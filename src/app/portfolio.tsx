@@ -8,7 +8,7 @@ import { StrKey, scValToNative } from "@stellar/stellar-sdk";
 import { formatUsdc } from "../lib/amounts.ts";
 import { CCTP_ROUTES, stellarExplorer } from "../lib/config.ts";
 import { type PublicWithdrawal } from "../lib/public.ts";
-import { i128, muxedDepositAddress, readContract, stellarAddress, verifyMuxedDeposit } from "../lib/stellar.ts";
+import { i128, muxedDepositAddress, readContractFresh, stellarAddress, verifyMuxedDeposit } from "../lib/stellar.ts";
 import { parseTradeInput } from "../lib/trading.ts";
 import { ensureTestWallet } from "../lib/test-funds.ts";
 import { useResource, useSession } from "./shell.tsx";
@@ -23,11 +23,14 @@ function usePaymentAddress() {
     if (!config.vault) throw new Error("Adding funds is temporarily unavailable.");
     if (account?.id) return muxedDepositAddress(config.vault, account.id);
     const owner = stellarAddress(address);
-    const existing = await readContract(config, "account_id", owner) as bigint | null;
+    const existing = await readContractFresh(config, "account_id", owner) as bigint | null;
     if (existing) return muxedDepositAddress(config.vault, BigInt(existing));
     if (config.testFunds && !StrKey.isValidContract(address)) await ensureTestWallet(config, address);
     const receipt = await transact("register", "Account setup", owner);
-    const value = receipt.returnValue ? scValToNative(receipt.returnValue) : await readContract(config, "account_id", owner);
+    const returned = receipt.returnValue ? scValToNative(receipt.returnValue) : undefined;
+    const value = typeof returned === "bigint" && returned > 0n
+      ? returned
+      : await readContractFresh(config, "account_id", owner) as bigint | null;
     if (typeof value !== "bigint" || value <= 0n) throw new Error("Your account is being set up. Try again shortly.");
     return muxedDepositAddress(config.vault, value);
   };
@@ -181,8 +184,8 @@ export function Portfolio({ initialView }: { initialView: FundingView }) {
     {!owner && <section className="empty-state"><Wallet size={28} /><h2>Connect your account</h2>
       <p>Use a Stellar wallet or create a passkey account. No seed phrase, no fee prompt.</p>
       <div className="wallet-options"><button className="button primary" onClick={() => void connect()}>Connect account</button>
-        {passkeyAvailable && <button className="button" onClick={() => void connectPasskey(true)}><Fingerprint size={16} /> Create passkey account</button>}</div>
-      {passkeyAvailable && <button className="text-link plain-button" onClick={() => void connectPasskey(false)}>I already have a passkey</button>}</section>}
+        {passkeyAvailable && <button className="button" onClick={() => void connectPasskey(true).catch(() => {})}><Fingerprint size={16} /> Create passkey account</button>}</div>
+      {passkeyAvailable && <button className="text-link plain-button" onClick={() => void connectPasskey(false).catch(() => {})}>I already have a passkey</button>}</section>}
     {!!owner && !config.vault && <section className="empty-state"><h2>Funds are temporarily unavailable</h2><p>Check back in a moment.</p></section>}
     {!!owner && !!config.vault && <>
       {accountError && <p className="inline-error" role="alert">{accountError}</p>}

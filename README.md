@@ -92,7 +92,7 @@ A plain transfer to the contract without the registered ID is not credited.
 
 ### Optional passkey smart account
 
-The app includes an opt-in passkey flow with sponsored Stellar transactions through the Stellar smart-account SDK. It is disabled by default (`NEXT_PUBLIC_SMART_ACCOUNTS=false`) and is not audited for production custody. The same smart account can sign one-tap withdrawals inside the Telegram Mini App: `POST /api/telegram/miniapp/session` verifies the signed `initData` (600-second freshness, private-chat only), binds it to the linked Verdict owner, and returns the public config. The Mini App only unlocks the exact smart-account contract linked to that Telegram chat, so a different passkey is rejected and the Telegram operator grant never includes withdrawal authority.
+The app includes an opt-in passkey flow with sponsored Stellar transactions through the Stellar smart-account SDK. It is disabled by default (`NEXT_PUBLIC_SMART_ACCOUNTS=false`) and is not audited for production custody. Browser requests go to the same-origin `/api/relayer`, which validates the hosted function and authorization entries, caps the simulated resource fee, signs the transaction with a server-only sponsor account (`SMART_ACCOUNT_RELAYER_SECRET`), and submits it to Stellar Testnet. The SDF hosted proxy is used only as an upstream fallback when no sponsor secret is configured. The same smart account can sign one-tap withdrawals inside the Telegram Mini App: `POST /api/telegram/miniapp/session` verifies the signed `initData` (600-second freshness, private-chat only), binds it to the linked Verdict owner, and returns the public config. The Mini App only unlocks the exact smart-account contract linked to that Telegram chat, so a different passkey is rejected and the Telegram operator grant never includes withdrawal authority.
 
 ### Email sign-up with a permanent deposit address
 
@@ -358,7 +358,7 @@ Start from [`.env.example`](.env.example). Never commit `.env.local`, private ke
 | Market sync | `POLYMARKET_SYNC_LIMIT`, `POLYMARKET_SYNC_IDS`, `MARKET_SYNC_CREATE`, `POLYMARKET_AMM_SEED_USDC` |
 | Test faucet | `STELLAR_TEST_USER_SECRET` (Testnet treasury only) |
 | Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_ALLOWED_CHAT_IDS`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_OFFSET_PATH` |
-| Optional passkeys | `NEXT_PUBLIC_SMART_ACCOUNTS` and smart-account verifier values |
+| Optional passkeys | `NEXT_PUBLIC_SMART_ACCOUNTS`, smart-account verifier values, `SMART_ACCOUNT_RELAYER_SECRET`, `SMART_ACCOUNT_RELAYER_MAX_RESOURCE_FEE`, `SMART_ACCOUNT_RELAYER_UPSTREAM_URL` |
 
 Only `NEXT_PUBLIC_*` values are exposed to the browser. Never prefix a private key or server credential with `NEXT_PUBLIC_`.
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Fingerprint, Orbit, Plus, Wallet, X } from "lucide-react";
+import { Fingerprint, Loader2, Orbit, Plus, Wallet, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { formatUsdc } from "../lib/amounts.ts";
 import { TESTNET_RPC, stellarExplorer, type AppConfig } from "../lib/config.ts";
@@ -78,13 +78,14 @@ type Session = {
   refreshConfig: () => void;
   owner: string;
   walletMode: "extension" | "passkey";
+  walletRestoring: boolean;
   busy: string;
   revision: number;
   account?: VaultAccount;
   accountError: string;
   disconnect: () => void;
-  connect: (options?: { redirect?: boolean }) => Promise<string | undefined>;
-  connectPasskey: (create?: boolean, options?: { redirect?: boolean; userName?: string; owner?: string }) => Promise<string | undefined>;
+  connect: (options?: { redirect?: boolean; quiet?: boolean; throwOnError?: boolean }) => Promise<string | undefined>;
+  connectPasskey: (create?: boolean, options?: { redirect?: boolean; quiet?: boolean; throwOnError?: boolean; userName?: string; owner?: string }) => Promise<string | undefined>;
   passkeyAvailable: boolean;
   emailSession: EmailSession | null;
   emailPending: boolean;
@@ -122,11 +123,22 @@ export function shortAddress(address: string) {
 export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
+  const navigationRef = useRef<{ url: string; at: number } | undefined>(undefined);
+  useEffect(() => {
+    const onStart = (event: Event) => {
+      const next = (event as CustomEvent<{ url?: string }>).detail?.url ?? "";
+      navigationRef.current = { url: next, at: Date.now() };
+    };
+    window.addEventListener("verdict:navigation-start", onStart);
+    return () => window.removeEventListener("verdict:navigation-start", onStart);
+  }, []);
   const immersive = path === "/" || path.startsWith("/tg");
   const configResource = useResource<AppConfig>("/api/config");
   const config = configResource.data ?? defaults;
   const [owner, setOwner] = useState("");
   const [walletMode, setWalletMode] = useState<"extension" | "passkey">("extension");
+  const [walletRestoring, setWalletRestoring] = useState(false);
+  const navigationStarted = useRef(false);
   const [revision, setRevision] = useState(0);
   const [emailSession, setEmailSession] = useState<EmailSession | null>(null);
   const [emailPending, setEmailPending] = useState(true);
@@ -160,19 +172,28 @@ export function AppShell({ children }: { children: ReactNode }) {
     activeWallet.current = address;
     setOwner(address);
     setWalletMode(mode);
+    setWalletRestoring(false);
     if (address) sessionStorage.setItem(walletPreference, "yes");
     else sessionStorage.removeItem(walletPreference);
     if (address) rememberWalletMode(mode);
   }, []);
 
   useEffect(() => {
-    if (!sessionStorage.getItem(walletPreference)) return;
-    let active = true;
+    if (activeWallet.current || !sessionStorage.getItem(walletPreference)) return;
+    if (navigationRef.current && Date.now() - navigationRef.current.at < 15_000) {
+      navigationRef.current = undefined;
+      navigationStarted.current = true;
+      setWalletRestoring(true);
+      return;
+    }
     const mode = storedWalletMode();
+    if (mode === "passkey" && !config.smartAccount?.enabled) return;
+    let active = true;
+    setWalletRestoring(true);
     const restore = mode === "passkey" ? existingPasskey(config) : existingWallet();
     void restore.then(address => {
       if (active && address && sessionStorage.getItem(walletPreference) && !activeWallet.current) setConnected(address, mode);
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => { if (active) setWalletRestoring(false); });
     return () => { active = false; };
   }, [config, setConnected]);
 
@@ -188,6 +209,22 @@ export function AppShell({ children }: { children: ReactNode }) {
     }).catch(() => {});
     return () => { active = false; };
   }, [config, emailSession?.owner, owner, setConnected]);
+
+  useEffect(() => {
+    if (owner || !navigationStarted.current || !sessionStorage.getItem(walletPreference)) return;
+    const mode = storedWalletMode();
+    if (mode === "passkey" && !config.smartAccount?.enabled) return;
+    let active = true;
+    setWalletRestoring(true);
+    const restore = mode === "passkey" ? existingPasskey(config) : existingWallet();
+    void restore.then(address => {
+      if (active && address && sessionStorage.getItem(walletPreference) && !activeWallet.current) setConnected(address, mode);
+    }).catch(() => {}).finally(() => {
+      navigationStarted.current = false;
+      if (active) setWalletRestoring(false);
+    });
+    return () => { active = false; };
+  }, [config, owner, setConnected]);
 
   useEffect(() => {
     if (!owner || walletMode !== "extension") return;
@@ -236,9 +273,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => { active = false; clearInterval(timer); };
   }, [accountKey, owner, config, revision]);
 
-  const connect = useCallback(async (options?: { redirect?: boolean }) => {
+  const navigate = useCallback((url: string) => {
+    navigationRef.current = { url, at: Date.now() };
+    window.dispatchEvent(new CustomEvent("verdict:navigation-start", { detail: { url } }));
+    router.push(url);
+  }, [router]);
+
+  const connect = useCallback(async (options?: { redirect?: boolean; quiet?: boolean; throwOnError?: boolean }) => {
     if (activeWallet.current && walletMode === "extension") return activeWallet.current;
-    if (operationInProgress.current) return;
+    if (operationInProgress.current) {
+      if (options?.throwOnError) throw new Error("Wait for your current request to finish.");
+      return;
+    }
     operationInProgress.current = true;
     try {
       if (activeWallet.current) {
@@ -251,24 +297,29 @@ export function AppShell({ children }: { children: ReactNode }) {
       setConnected(address, "extension");
       setNotice({ message: "Account connected." });
       if (options?.redirect ?? shouldRouteToMarkets(path)) {
-        router.push("/markets");
+        navigate("/markets");
       }
       return address;
     } catch (error) {
-      setNotice({ message: error instanceof Error ? error.message : "Wallet connection failed.", error: true });
+      const failure = error instanceof Error ? error : new Error("Wallet connection failed.");
+      if (!options?.quiet) setNotice({ message: failure.message, error: true });
+      if (options?.throwOnError) throw failure;
     } finally {
       setBusy("");
       operationInProgress.current = false;
     }
-  }, [config, path, router, setConnected, walletMode]);
+  }, [config, navigate, path, setConnected, walletMode]);
 
-  const connectPasskey = useCallback(async (create = false, options?: { redirect?: boolean; userName?: string; owner?: string }) => {
+  const connectPasskey = useCallback(async (create = false, options?: { redirect?: boolean; quiet?: boolean; throwOnError?: boolean; userName?: string; owner?: string }) => {
     const requestedOwner = options?.owner;
     if (activeWallet.current) {
       const sameOwner = requestedOwner ? activeWallet.current === requestedOwner : !create && walletMode === "passkey";
       if (sameOwner) return activeWallet.current;
     }
-    if (operationInProgress.current) return;
+    if (operationInProgress.current) {
+      if (options?.throwOnError) throw new Error("Wait for your current request to finish.");
+      return;
+    }
     operationInProgress.current = true;
     try {
       if (activeWallet.current) {
@@ -285,16 +336,18 @@ export function AppShell({ children }: { children: ReactNode }) {
       setConnected(nextOwner, "passkey");
       setNotice({ message: options?.owner ? "Passkey unlocked." : create ? "Passkey account created." : "Passkey account connected." });
       if (options?.redirect ?? shouldRouteToMarkets(path)) {
-        router.push("/markets");
+        navigate("/markets");
       }
       return nextOwner;
     } catch (error) {
-      setNotice({ message: error instanceof Error ? error.message : "Passkey connection failed.", error: true });
+      const failure = error instanceof Error ? error : new Error("Passkey connection failed.");
+      if (!options?.quiet) setNotice({ message: failure.message, error: true });
+      if (options?.throwOnError) throw failure;
     } finally {
       setBusy("");
       operationInProgress.current = false;
     }
-  }, [config, path, router, setConnected, walletMode]);
+  }, [config, navigate, path, setConnected, walletMode]);
 
   const disconnect = () => {
     if (operationInProgress.current) return;
@@ -314,7 +367,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     setBusy(stages.preparing);
     try {
       if (!isActiveOwner(owner)) throw new Error("Connect your account and review your request again.");
-      const receipt = await walletOperation(config, owner, method, args, record, status => setBusy(stages[status]));
+      const receipt = await walletOperation(config, owner, method, args, record, status => setBusy(
+        walletMode === "passkey" && status === "approve" ? "Approve with your passkey…" : stages[status],
+      ));
       if (isTradeMethod(method)) void syncTradeToServer(owner, receipt.txHash);
       setRevision(value => value + 1);
       setNotice({ message: label + " confirmed.", tx: receipt.txHash });
@@ -340,7 +395,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return <WalletContext.Provider value={{
     config, configPending: !configResource.data && !configResource.error, refreshConfig: configResource.refresh,
-    owner, walletMode, busy, revision, account: walletSnapshot?.value, accountError: walletSnapshot?.error ?? "",
+    owner, walletMode, walletRestoring, busy, revision, account: walletSnapshot?.value, accountError: walletSnapshot?.error ?? "",
     connect, connectPasskey, passkeyAvailable: passkeySupported(config), emailSession, emailPending, refreshEmailSession,
     disconnect, isActiveOwner, publishNotice, reportError, refreshAccount: () => setRevision(value => value + 1), transactRecorded: runTransaction,
     transact: (method, label, ...args) => runTransaction(method, label, args),
@@ -358,14 +413,15 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
         <div className="header-actions">
           <span className="network"><span />Test funds</span>
-          {owner ? <>
+          {walletRestoring && !owner ? <button className="button header-wallet" disabled><Loader2 size={16} className="spin" /> Restoring account…</button>
+          : owner ? <>
             <Link href="/portfolio" className="button header-wallet"><Wallet size={16} />
               {walletSnapshot?.value ? formatUsdc(walletSnapshot.value.balance) + " USDC" : "My account"}</Link>
             <Link href="/portfolio?view=add" className="button primary compact-add"><Plus size={16} /> Add funds</Link>
           </> : emailSession?.owner
-            ? <button className="button header-wallet" disabled={!!busy} onClick={() => void connectPasskey(false, { owner: emailSession.owner, redirect: false })}>
+            ? <button className="button header-wallet" disabled={!!busy} onClick={() => void connectPasskey(false, { owner: emailSession.owner, redirect: false }).catch(() => {})}>
               <Fingerprint size={16} /> Unlock account</button>
-            : <button className="button primary header-wallet" disabled={!!busy} onClick={() => void connect()}>
+            : <button className="button primary header-wallet" disabled={!!busy} onClick={() => void connect().catch(() => {})}>
               <Wallet size={16} /> {emailSession ? "Finish setup" : "Connect account"}</button>}
         </div>
       </div>

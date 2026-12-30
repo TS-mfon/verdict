@@ -2,7 +2,7 @@
 
 import { ArrowRight, ArrowUpRight, ChevronLeft } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { Component, createRef, type PointerEvent as ReactPointerEvent } from "react";
 
 const settlementTerms = [
   { term: "Terms first", copy: "Every question pins its source, close time, review window, resolution rule, and void rule before trading opens." },
@@ -20,7 +20,7 @@ type Props = {
   loading: boolean;
 };
 
-function resetTilt(element: HTMLElement | null) {
+function resetGlassTilt(element: HTMLElement | null) {
   if (!element) return;
   element.style.setProperty("--glass-rotate-x", "0deg");
   element.style.setProperty("--glass-rotate-y", "0deg");
@@ -29,15 +29,43 @@ function resetTilt(element: HTMLElement | null) {
   element.style.setProperty("--glass-glow", "0");
 }
 
-export function GlassMarketHero({ open, reviewing, settled, total, loading }: Props) {
-  const [definitions, setDefinitions] = useState(false);
-  const stage = useRef<HTMLDivElement>(null);
-  const openButton = useRef<HTMLButtonElement>(null);
-  const backButton = useRef<HTMLButtonElement>(null);
+export class GlassMarketHero extends Component<Props, { definitions: boolean }> {
+  state = { definitions: false };
+  private stage = createRef<HTMLDivElement>();
+  private openButton = createRef<HTMLButtonElement>();
+  private backButton = createRef<HTMLButtonElement>();
+  private focusTimer: number | undefined;
 
-  function tilt(event: React.PointerEvent<HTMLDivElement>) {
+  componentDidMount() {
+    window.addEventListener("keydown", this.onKeyDown);
+  }
+
+  componentWillUnmount() {
+    window.removeEventListener("keydown", this.onKeyDown);
+    this.clearFocusTimer();
+  }
+
+  private clearFocusTimer() {
+    if (this.focusTimer !== undefined) {
+      window.clearTimeout(this.focusTimer);
+      this.focusTimer = undefined;
+    }
+  }
+
+  private focusLater(target: HTMLButtonElement | null, delay: number) {
+    this.clearFocusTimer();
+    this.focusTimer = window.setTimeout(() => target?.focus(), delay);
+  }
+
+  private onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !this.state.definitions) return;
+    event.preventDefault();
+    this.closeDefinitions();
+  };
+
+  private tilt = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const element = stage.current;
+    const element = this.stage.current;
     if (!element) return;
     const bounds = element.getBoundingClientRect();
     const x = (event.clientX - bounds.left) / bounds.width - 0.5;
@@ -47,82 +75,79 @@ export function GlassMarketHero({ open, reviewing, settled, total, loading }: Pr
     element.style.setProperty("--glass-glow-x", `${((x + 0.5) * 100).toFixed(1)}%`);
     element.style.setProperty("--glass-glow-y", `${((y + 0.5) * 100).toFixed(1)}%`);
     element.style.setProperty("--glass-glow", "1");
+  };
+
+  private resetTilt = () => resetGlassTilt(this.stage.current);
+
+  private showDefinitions = () => {
+    this.setState({ definitions: true });
+    resetGlassTilt(this.stage.current);
+    this.focusLater(this.backButton.current, 280);
+  };
+
+  private closeDefinitions = () => {
+    this.setState({ definitions: false });
+    this.focusLater(this.openButton.current, 40);
+  };
+
+  private metric(label: string, value: number) {
+    const { loading } = this.props;
+    return <div className="glass-metric" key={label}>
+      <span>{label}</span><strong>{loading ? "—" : value}</strong>
+    </div>;
   }
 
-  function showDefinitions() {
-    setDefinitions(true);
-    resetTilt(stage.current);
-    window.setTimeout(() => backButton.current?.focus(), 280);
-  }
+  render() {
+    const { definitions } = this.state;
+    const { open, reviewing, settled, total, loading } = this.props;
+    return <section className={"glass-hero" + (definitions ? " definitions-open" : "")} aria-labelledby="glass-market-title">
+      <div ref={this.stage} className="glass-hero-stage" onPointerMove={this.tilt}
+        onPointerLeave={this.resetTilt}>
+        <div className="glass-hero-panel">
+          <div className="glass-shards" aria-hidden="true">
+            <span className="glass-shard shard-a" />
+            <span className="glass-shard shard-b" />
+            <span className="glass-shard shard-c" />
+          </div>
 
-  function showOverview() {
-    setDefinitions(false);
-    window.setTimeout(() => openButton.current?.focus(), 40);
-  }
-
-  useEffect(() => {
-    if (!definitions) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setDefinitions(false);
-      window.setTimeout(() => openButton.current?.focus(), 40);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [definitions]);
-
-  const metric = (label: string, value: number) => <div className="glass-metric" key={label}>
-    <span>{label}</span><strong>{loading ? "—" : value}</strong>
-  </div>;
-
-  return <section className={"glass-hero" + (definitions ? " definitions-open" : "")} aria-labelledby="glass-market-title">
-    <div ref={stage} className="glass-hero-stage" onPointerMove={tilt}
-      onPointerLeave={() => resetTilt(stage.current)}>
-      <div className="glass-hero-panel">
-        <div className="glass-shards" aria-hidden="true">
-          <span className="glass-shard shard-a" />
-          <span className="glass-shard shard-b" />
-          <span className="glass-shard shard-c" />
-        </div>
-
-        <div className="glass-scene" aria-hidden={definitions} inert={definitions ? true : undefined}>
-          <div className="glass-kicker"><span><i />MARKET INDEX</span><span>{loading ? "READING STELLAR" : total + " LISTED"}</span></div>
-          <div className="glass-layout">
-            <div className="glass-copy">
-              <span className="eyebrow">SELF-SETTLING PREDICTION MARKETS</span>
-              <h1 id="glass-market-title">Prediction markets</h1>
-              <p>Read the rulebook, take a side, and let the source settle it. One Stellar vault funds every question; GenLayer writes the final verdict.</p>
-              <div className="glass-actions">
-                <button ref={openButton} type="button" className="glass-primary" onClick={showDefinitions}
-                  tabIndex={definitions ? -1 : 0}>How settlement works <ArrowRight size={16} /></button>
-                <a className="glass-secondary" href="#market-index" tabIndex={definitions ? -1 : 0}>Browse markets <ArrowUpRight size={15} /></a>
+          <div className="glass-scene" aria-hidden={definitions} inert={definitions ? true : undefined}>
+            <div className="glass-kicker"><span><i />MARKET INDEX</span><span>{loading ? "READING STELLAR" : total + " LISTED"}</span></div>
+            <div className="glass-layout">
+              <div className="glass-copy">
+                <span className="eyebrow">SELF-SETTLING PREDICTION MARKETS</span>
+                <h1 id="glass-market-title">Prediction markets</h1>
+                <p>Read the rulebook, take a side, and let the source settle it. One Stellar vault funds every question; GenLayer writes the final verdict.</p>
+                <div className="glass-actions">
+                  <button ref={this.openButton} type="button" className="glass-primary" onClick={this.showDefinitions}
+                    tabIndex={definitions ? -1 : 0}>How settlement works <ArrowRight size={16} /></button>
+                  <a className="glass-secondary" href="#market-index" tabIndex={definitions ? -1 : 0}>Browse markets <ArrowUpRight size={15} /></a>
+                </div>
+              </div>
+              <div className="glass-metrics" aria-label="Market status">
+                {this.metric("Open", open)}
+                {this.metric("Reviewing", reviewing)}
+                {this.metric("Settled", settled)}
               </div>
             </div>
-            <div className="glass-metrics" aria-label="Market status">
-              {metric("Open", open)}
-              {metric("Reviewing", reviewing)}
-              {metric("Settled", settled)}
-            </div>
+            <div className="glass-foot"><span>STELLAR VAULT</span><span>MUXED DEPOSIT ADDRESSES</span><span>USDC / CCTP</span><span>GENLAYER FINALITY</span></div>
           </div>
-          <div className="glass-foot"><span>STELLAR VAULT</span><span>MUXED DEPOSIT ADDRESSES</span><span>USDC / CCTP</span><span>GENLAYER FINALITY</span></div>
-        </div>
 
-        <div className="glass-definitions" aria-hidden={!definitions} inert={definitions ? undefined : true}>
-          <div className="glass-definition-head">
-            <button ref={backButton} type="button" className="glass-back" onClick={showOverview} tabIndex={definitions ? 0 : -1}>
-              <ChevronLeft size={16} /> Back to markets
-            </button>
-            <span className="eyebrow">THE SETTLEMENT PATH</span>
+          <div className="glass-definitions" aria-hidden={!definitions} inert={definitions ? undefined : true}>
+            <div className="glass-definition-head">
+              <button ref={this.backButton} type="button" className="glass-back" onClick={this.closeDefinitions} tabIndex={definitions ? 0 : -1}>
+                <ChevronLeft size={16} /> Back to markets
+              </button>
+              <span className="eyebrow">THE SETTLEMENT PATH</span>
+            </div>
+            <h2>Real-time settlement,<br />in five moves.</h2>
+            <ol className="glass-term-list">{settlementTerms.map((item, index) => <li key={item.term}>
+              <span>{String(index + 1).padStart(2, "0")}</span>
+              <div><strong>{item.term}</strong><p>{item.copy}</p></div>
+            </li>)}</ol>
+            <Link className="glass-secondary glass-browse" href="#market-index" onClick={() => this.setState({ definitions: false })}>Back to the board <ArrowRight size={15} /></Link>
           </div>
-          <h2>Real-time settlement,<br />in five moves.</h2>
-          <ol className="glass-term-list">{settlementTerms.map((item, index) => <li key={item.term}>
-            <span>{String(index + 1).padStart(2, "0")}</span>
-            <div><strong>{item.term}</strong><p>{item.copy}</p></div>
-          </li>)}</ol>
-          <Link className="glass-secondary glass-browse" href="#market-index" onClick={() => setDefinitions(false)}>Back to the board <ArrowRight size={15} /></Link>
         </div>
       </div>
-    </div>
-  </section>;
+    </section>;
+  }
 }
