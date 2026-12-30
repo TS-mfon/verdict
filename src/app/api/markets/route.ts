@@ -6,12 +6,12 @@ import { verifiedMarket, verifySignedCreation } from "../../../lib/publication.t
 import { unstable_cache } from "next/cache";
 import type { JournalStore } from "../../../server/journal-store.ts";
 import { bindSharedVault, sharedJournal } from "../../../server/shared-journal.ts";
+import { marketCatalogFromJournal, withCategory } from "../../../server/market-catalog.ts";
 import { confirmationLimiter } from "../../../server/confirmation-limiter.ts";
 import { dispatchMarketSync, dispatchWorkerTerms } from "../../../server/wake.ts";
 import type { AppConfig } from "../../../lib/config.ts";
 import type { PublicMarket } from "../../../lib/public.ts";
 import catalogSnapshot from "../../../data/catalog-snapshot.json";
-import { categorizeMarket } from "../../../lib/categories.ts";
 import { after } from "next/server";
 
 export const dynamic = "force-dynamic";
@@ -26,16 +26,6 @@ let lastRefreshRequest = 0;
 // successful live read, and the live catalog replaces it on the next request.
 const fallbackCatalog = (catalogSnapshot as unknown as PublicMarket[])
   .filter(market => market && typeof market.id === "string" && market.terms);
-
-function withCategory(market: PublicMarket): PublicMarket {
-  if (!market.metadata || market.metadata.category) return market;
-  const category = categorizeMarket({
-    question: market.terms.question,
-    eventTitle: market.metadata.eventTitle,
-    slug: market.metadata.slug,
-  });
-  return { ...market, metadata: { ...market.metadata, category: category.slug, categoryLabel: category.label } };
-}
 
 class CatalogTimeoutError extends Error {}
 
@@ -83,20 +73,7 @@ async function withJournal<T>(vault: string, operation: (journal: JournalStore) 
 }
 
 async function loadMarketCatalog(vault: string) {
-  return withJournal(vault, async journal => {
-    const [rows, metadata] = await Promise.all([journal.listMarkets(), journal.listMarketMetadata()]);
-    const terms = await journal.getTermsMany(rows.map(row => row.termsHash));
-    const live = new Map(metadata.map(entry => [entry.marketId, entry]));
-    return rows.map(row => {
-      const canonical = terms.get(row.termsHash);
-      if (!canonical) return undefined;
-      try { return { ...row, terms: parseTerms(JSON.parse(canonical)), metadata: live.get(row.id) }; }
-      catch {
-        console.warn("Market %s has invalid stored terms.", row.id);
-        return undefined;
-      }
-    }).filter(value => value !== undefined);
-  });
+  return withJournal(vault, marketCatalogFromJournal);
 }
 
 const cachedMarketCatalog = unstable_cache(loadMarketCatalog, ["verdict-market-catalog"], {

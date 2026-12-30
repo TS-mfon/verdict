@@ -44,7 +44,10 @@ async function mockApis(
   onSessionRequest?: (initData: string) => void,
 ) {
   let attempts = 0;
-  await page.route("https://telegram.org/js/telegram-web-app.js", route => route.fulfill({ contentType: "application/javascript", body: "" }));
+  await page.route("https://telegram.org/js/telegram-web-app.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: "window.Telegram=window.Telegram||{WebApp:{initData:'',ready(){},expand(){},close(){},setHeaderColor(){},setBackgroundColor(){},BackButton:{show(){},hide(){},onClick(){},offClick(){}}}};",
+  }));
   await page.route("**/api/config", route => route.fulfill({ json: config() }));
   await page.route("**/api/telegram/miniapp/session", route => {
     onSessionRequest?.(String((route.request().postDataJSON() as { initData?: string } | null)?.initData ?? ""));
@@ -78,6 +81,20 @@ test("Telegram Mini App shows linked identity, vault balance, and the passkey un
   await expect(page.getByRole("button", { name: "Unlock with passkey" })).toBeVisible();
   await expect(page.getByRole("banner")).toHaveCount(0);
   expect(received).toContain("query_id=fixture");
+});
+
+test("Telegram Mini App boots from the launch hash even when the Telegram SDK is unavailable", async ({ page }) => {
+  await page.addInitScript(() => {
+    const target = window as unknown as { PublicKeyCredential?: unknown; Telegram?: unknown };
+    delete target.Telegram;
+    target.PublicKeyCredential ??= function PublicKeyCredential() {};
+  });
+  let received = "";
+  await mockApis(page, () => ({ status: 200, body: session(linkedOwner, true) }), initData => { received = initData; });
+  const initData = "query_id=fixture&auth_date=1800000000&user=%7B%22id%22%3A8336837732%7D&hash=fixture";
+  await page.goto(`/tg/withdraw#tgWebAppData=${encodeURIComponent(initData)}`);
+  await expect(page.getByRole("heading", { name: "Approve with your passkey" })).toBeVisible();
+  expect(received).toBe(initData);
 });
 
 test("Telegram Mini App explains that G-wallet accounts withdraw in the browser", async ({ page }) => {

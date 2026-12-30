@@ -117,3 +117,17 @@ test("Telegram /withdraw sends a Stellar G-wallet owner to the browser portfolio
   assert.equal(hasMiniAppButton(reply!.buttons), false);
   assert.equal(reply!.buttons?.[0][0].url, ORIGIN + "/portfolio?view=withdraw");
 });
+
+test("Telegram /portfolio keeps web_app buttons out of group chats", async (t) => {
+  await setup(t, true);
+  const { commandReply } = await import("../src/server/telegram.ts");
+  const reply = await commandReply({ name: "portfolio", args: [contractOwner] }, {
+    update_id: 1,
+    message: { message_id: 1, chat: { id: 101, type: "group" }, text: `/portfolio ${contractOwner}` },
+  }, {
+    origin: ORIGIN,
+    fetchImpl: (async () => Response.json([])) as typeof fetch,
+  });
+  assert.equal(hasMiniAppButton(reply!.buttons), false);
+  assert.equal(reply!.buttons?.some(row => row.some(button => button.url?.includes("/portfolio?view=withdraw"))), true);
+});

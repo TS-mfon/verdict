@@ -164,8 +164,8 @@ function Ticket({ initialSide, market, chain, position }: {
 
   async function place() {
     if (!review) {
-      if (!owner) { setShowConnect(true); return; }
-      if (quote && !insufficient) setReview({ owner, termsHash: market.termsHash, quote });
+      if (quote && !insufficient) setReview({ owner: owner ?? "", termsHash: market.termsHash, quote });
+      else if (!owner) setShowConnect(true);
       return;
     }
     if (!owner) { setShowConnect(true); return; }

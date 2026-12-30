@@ -1,6 +1,5 @@
 "use client";
 
-import Script from "next/script";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight, BadgeCheck, CircleAlert, Copy, ExternalLink, Fingerprint, LoaderCircle, LockKeyhole, Orbit,
@@ -55,8 +54,20 @@ function telegramApp() {
 
 function hashInitData() {
   if (typeof window === "undefined") return "";
-  const hash = window.location.hash.replace(/^#/, "");
-  return new URLSearchParams(hash).get("tgWebAppData") ?? "";
+  const raw = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("tgWebAppData")
+    ?? new URLSearchParams(window.location.search).get("tgWebAppData")
+    ?? "";
+  let value = raw;
+  // Telegram encodes the whole initData string in the launch URL. Some older
+  // clients encode it a second time, so unwrap only until real fields appear.
+  for (let pass = 0; pass < 2 && value && !/(?:^|&)(?:query_id|user|auth_date|hash)=/.test(value); pass++) {
+    try { value = decodeURIComponent(value); } catch { break; }
+  }
+  return value;
+}
+
+function launchInitData() {
+  return telegramApp()?.initData || hashInitData();
 }
 
 function haptic(kind: "success" | "error") {
@@ -84,6 +95,7 @@ export function MiniAppWithdraw() {
   const [loadError, setLoadError] = useState("");
   const [session, setSession] = useState<MiniAppSession>();
   const [initData, setInitData] = useState("");
+  const [launchAttempt, setLaunchAttempt] = useState(0);
   const [reload, setReload] = useState(0);
   const [passkey, setPasskey] = useState<PasskeyState>({ kind: "checking" });
   const [passkeyError, setPasskeyError] = useState("");
@@ -99,6 +111,7 @@ export function MiniAppWithdraw() {
 
   useEffect(() => {
     setOrigin(window.location.origin);
+    setLoadState("loading");
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const startedAt = Date.now();
@@ -121,18 +134,21 @@ export function MiniAppWithdraw() {
         }
         try { app.BackButton?.show(); } catch { /* BackButton is optional. */ }
       }
-      const value = app?.initData || hashInitData();
+      const value = launchInitData();
       if (value) { setInitData(value); return; }
-      if (Date.now() - startedAt >= 3_500) { setLoadState("no-telegram"); return; }
+      const timeout = app ? 2_500 : 8_000;
+      if (Date.now() - startedAt >= timeout) { setLoadState("no-telegram"); return; }
       timer = setTimeout(attempt, 120);
     }
     attempt();
+    window.addEventListener("hashchange", attempt);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      window.removeEventListener("hashchange", attempt);
       try { webAppRef.current?.BackButton?.hide(); } catch { /* optional */ }
     };
-  }, []);
+  }, [launchAttempt]);
 
   useEffect(() => {
     if (!initData) return;
@@ -282,7 +298,6 @@ export function MiniAppWithdraw() {
   const avatar = session?.profile.avatar?.startsWith("data:image/") ? session.profile.avatar : "";
 
   return <div className="tg-app">
-    <Script src="https://telegram.org/js/telegram-web-app.js" strategy="afterInteractive" />
     <header className="tg-header">
       <div className="tg-header-inner">
         <span className="tg-brand"><span className="tg-brand-mark"><Orbit size={18} /></span>
@@ -303,6 +318,7 @@ export function MiniAppWithdraw() {
         <h1>Open this inside Telegram</h1>
         <p>Verdict’s one-tap passkey withdrawal is a Telegram Mini App. Open the button in your private chat with Verdict, or use the portfolio in your browser.</p>
         <div className="tg-actions">
+          <button className="button full" onClick={() => { setInitData(""); setLaunchAttempt(value => value + 1); }}>Check again</button>
           <a className="button primary full" href={portfolioUrl || "/portfolio?view=withdraw"}>Open web portfolio <ExternalLink size={15} /></a>
         </div>
       </section>}

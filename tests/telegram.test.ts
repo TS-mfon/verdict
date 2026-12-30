@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { StrKey } from "@stellar/stellar-sdk";
 import { formatMarketList, marketOpen, parseTelegramCommand, telegramChatAllowed } from "../scripts/telegram-bot.ts";
 import type { PublicMarket } from "../src/lib/public.ts";
+import { canonicalTerms, hashTerms } from "../src/lib/terms.ts";
+import { Journal } from "../src/server/journal.ts";
 
 const terms: PublicMarket["terms"] = {
   version: 1, question: "Will the test pass?", source_kind: "official", source_url: "https://example.com/result",
@@ -114,4 +120,100 @@ test("Telegram callback queries edit the message and answer the callback", async
   assert.equal(edit!.body.chat_id, 7);
   assert.equal(edit!.body.message_id, 9);
   assert.match(String(edit!.body.text), /Choose a market/);
+});
+
+function assertBalancedTelegramHtml(text: string) {
+  const stack: string[] = [];
+  for (const match of text.matchAll(/<(\/?)([a-z][a-z0-9-]*)(?:\s[^>]*)?>/gi)) {
+    const [, closing, rawName] = match;
+    const name = rawName.toLowerCase();
+    if (closing) assert.equal(stack.pop(), name, `unexpected closing tag </${name}> in ${text}`);
+    else stack.push(name);
+  }
+  assert.deepEqual(stack, [], `unclosed Telegram HTML tag in ${text}`);
+}
+
+test("Telegram help and command replies emit balanced HTML", async () => {
+  const { commandReply } = await import("../src/server/telegram.ts");
+  const update = {
+    update_id: 1,
+    message: { message_id: 1, chat: { id: 8336837732, type: "private" }, text: "/help" },
+  };
+  for (const name of ["start", "help"]) {
+    const reply = await commandReply({ name, args: [] }, update, { origin: "https://verdict.example" });
+    assert.ok(reply);
+    assertBalancedTelegramHtml(reply!.text);
+    assert.match(reply!.text, /\/link \[code\]/);
+    assert.doesNotMatch(reply!.text, /<code> —/);
+  }
+});
+
+test("Telegram retries a rejected rich reply as readable plain text", async () => {
+  const { sendReply } = await import("../src/server/telegram.ts");
+  const originalFetch = globalThis.fetch;
+  const bodies: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_input, init) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {};
+    bodies.push(body);
+    if (bodies.length === 1) {
+      return Response.json({ ok: false, description: "Bad Request: can't parse entities: Unclosed start tag" }, { status: 400 });
+    }
+    return Response.json({ ok: true, result: { message_id: 1 } });
+  }) as typeof fetch;
+  try {
+    await sendReply("fixture-token", 7, {
+      text: "<b>Verdict command center</b>\nTry /link now.",
+      buttons: [[{ text: "Open", url: "https://verdict.example/profile" }]],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].parse_mode, "HTML");
+  assert.equal(bodies[1].parse_mode, undefined);
+  assert.equal(bodies[1].text, "Verdict command center\nTry /link now.");
+  assert.ok(bodies[1].reply_markup);
+});
+
+test("Telegram commands read the live catalog from the shared journal without self-HTTP", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "verdict-telegram-catalog-"));
+  const path = join(directory, "markets.sqlite");
+  const vault = StrKey.encodeContract(Buffer.alloc(32, 7));
+  const closesAt = Math.floor(Date.now() / 1_000) + 3_600;
+  const published = {
+    ...terms,
+    question: "Will the journal catalog load?",
+    closes_at: closesAt,
+    resolves_at: closesAt,
+    resolve_by: closesAt + 3_600,
+  };
+  const termsHash = await hashTerms(published);
+  const journal = new Journal(path);
+  journal.bindVault(vault);
+  journal.putTerms(termsHash, canonicalTerms(published));
+  journal.recordConfirmedMarket({
+    id: "77", creator: "curator", kind: "Amm", termsHash, closesAt,
+    resolvesAt: closesAt, resolveBy: closesAt + 3_600, sourceTxHash: "77".repeat(32),
+  });
+  journal.close();
+  const previous = process.env;
+  process.env = { ...previous, APP_DB_PATH: path, NEXT_PUBLIC_STELLAR_VAULT: vault };
+  const { forgetSharedJournal } = await import("../src/server/shared-journal.ts");
+  forgetSharedJournal();
+  t.after(async () => {
+    forgetSharedJournal();
+    process.env = previous;
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const { commandReply } = await import("../src/server/telegram.ts");
+  const reply = await commandReply({ name: "market", args: [] }, {
+    update_id: 5,
+    message: { message_id: 1, chat: { id: 7, type: "private" }, text: "/market" },
+  }, {
+    origin: "https://verdict.example",
+    fetchImpl: (async () => { throw new Error("self-HTTP should not be used"); }) as typeof fetch,
+  });
+  assert.match(reply!.text, /Choose a market/);
+  assert.equal(reply!.buttons?.[0][0].callback_data, "m:77");
 });

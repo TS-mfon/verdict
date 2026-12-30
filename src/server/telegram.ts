@@ -10,6 +10,7 @@ import {
 } from "../lib/stellar.ts";
 import { meaningfulMarketFigures, quoteTrade } from "../lib/trading.ts";
 import { bindSharedVault, sharedJournal } from "./shared-journal.ts";
+import { marketCatalogFromJournal, withCategory } from "./market-catalog.ts";
 import { operatorBuy, operatorClaim, operatorSellAll } from "./operator-trading.ts";
 import { recordOperatorTrade } from "./portfolio-sync.ts";
 import type { JournalStore } from "./journal-store.ts";
@@ -40,6 +41,13 @@ export type Command = { name: string; args: string[] };
 export type TelegramButton = { text: string; url?: string; callback_data?: string; web_app?: { url: string } };
 export type Reply = { text: string; buttons?: TelegramButton[][] };
 export type CommandReply = { reply?: Reply; allowlisted: boolean };
+
+export class TelegramApiError extends Error {
+  constructor(readonly method: string, readonly status: number, message: string) {
+    super(message);
+    this.name = "TelegramApiError";
+  }
+}
 
 export const TELEGRAM_COMMANDS = [
   { command: "start", description: "Open Verdict and see every command" },
@@ -81,7 +89,7 @@ export function marketOpen(market: PublicMarket, now = Date.now()) {
 function originOf(value?: string) {
   const configured = value?.trim() || process.env.APP_ORIGIN?.trim();
   if (!configured) throw new Error("APP_ORIGIN is not configured.");
-  return new URL(configured).toString().replace(/\/$/, "");
+  return new URL(configured).origin;
 }
 
 export function telegramChatAllowed(chatId: number, configured = process.env.TELEGRAM_ALLOWED_CHAT_IDS) {
@@ -94,7 +102,27 @@ export function telegramChatAccess(chatId: number, type: string, configured = pr
   return type === "private" || telegramChatAllowed(chatId, configured);
 }
 
+async function storedCatalog(): Promise<PublicMarket[] | undefined> {
+  // Tests and fixtures do not configure a deployment journal. In hosted and
+  // local deployments, reading the shared journal directly avoids a fragile
+  // serverless self-HTTP call before every Telegram command.
+  if (!process.env.DATABASE_URL && !process.env.APP_DB_PATH) return undefined;
+  try {
+    const journal = sharedJournal();
+    const { vault } = publicConfig();
+    if (vault) await bindSharedVault(journal, vault);
+    const markets = await marketCatalogFromJournal(journal);
+    return markets.length ? markets.map(withCategory) : undefined;
+  } catch (error) {
+    console.warn("Telegram catalog read from the shared journal failed; falling back to HTTP.",
+      error instanceof Error ? error.message.slice(0, 200) : "unknown");
+    return undefined;
+  }
+}
+
 async function catalog(origin: string, fetchImpl: typeof fetch) {
+  const stored = await storedCatalog();
+  if (stored) return stored;
   const response = await fetchImpl(origin + "/api/markets", {
     signal: AbortSignal.timeout(12_000), cache: "no-store", headers: { Accept: "application/json" },
   });
@@ -501,7 +529,7 @@ async function executeClaim(origin: string, chatId: number, id: string): Promise
   }
 }
 
-async function portfolioReply(origin: string, fetchImpl: typeof fetch, address: string): Promise<Reply> {
+async function portfolioReply(origin: string, fetchImpl: typeof fetch, address: string, allowMiniApp = true): Promise<Reply> {
   try { Address.fromString(address); } catch { return { text: "Send a valid Stellar G… or C… address, or link Telegram from Settings." }; }
   const config = publicConfig();
   if (!config.vault) return { text: "The Stellar vault is not configured." };
@@ -519,12 +547,12 @@ async function portfolioReply(origin: string, fetchImpl: typeof fetch, address: 
   }
   return {
     text: `<b>Portfolio</b>\n<code>${escape(address)}</code>\n\nAvailable: <b>${formatUsdc(account.balance)} USDC</b>\nAccount #${account.id || "not registered"}\n\n${lines.length ? lines.join("\n") : "No open positions found."}`,
-    buttons: withdrawButtons(origin, address).concat([[{ text: "Positions and P&L", url: origin + "/positions" }]]),
+    buttons: withdrawButtons(origin, address, allowMiniApp).concat([[{ text: "Positions and P&L", url: origin + "/positions" }]]),
   };
 }
 
-function withdrawButtons(origin: string, address: string): TelegramButton[][] {
-  if (StrKey.isValidContract(address)) {
+function withdrawButtons(origin: string, address: string, allowMiniApp = true): TelegramButton[][] {
+  if (allowMiniApp && StrKey.isValidContract(address)) {
     return [
       [{ text: "Withdraw with passkey", web_app: { url: origin + "/tg/withdraw" } }],
       [{ text: "Open portfolio", url: origin + "/portfolio?view=withdraw" }],
@@ -574,7 +602,7 @@ async function reviewReply(origin: string, fetchImpl: typeof fetch, id: string):
   if (!/^[1-9][0-9]{0,19}$/.test(id)) return { text: "Use a numeric market ID, for example /review 1." };
   const market = (await catalog(origin, fetchImpl)).find((row) => row.id === id);
   if (!market) return { text: `Market #${id} is not in the catalog.` };
-  const text = `<b>Review status · #${escape(id)}</b>\n\nState: <b>${escape(market.state)}</b>\n${market.outcome ? `Final result: <b>${market.outcome}</b>` : "No finalized result yet."}\n${market.error ? `\nLast worker note: ${escape(market.error)}` : ""}\n\nGenLayer treats UNDETERMINED, canceled, and failed reviews as terminal. After the refund deadline anyone can make the market refundable with <code>void_expired</code>.`;
+  const text = `<b>Review status · #${escape(id)}</b>\n\nState: <b>${escape(market.state)}</b>\n${market.outcome ? `Final result: <b>${escape(market.outcome)}</b>` : "No finalized result yet."}\n${market.error ? `\nLast worker note: ${escape(market.error)}` : ""}\n\nGenLayer treats UNDETERMINED, canceled, and failed reviews as terminal. After the refund deadline anyone can make the market refundable with <code>void_expired</code>.`;
   return { text, buttons: [[{ text: "Open market", url: marketUrl(origin, market.id) }]] };
 }
 
@@ -590,8 +618,10 @@ function linkedProfileText(profile: {
 }
 
 function helpReply(origin: string): Reply {
+  const usage = (name: string) => name === "market" || name === "review" ? " [id]"
+    : name === "portfolio" ? " [G… or C…]" : name === "link" ? " [code]" : "";
   return {
-    text: `<b>Verdict command center</b>\nThe prediction market that settles itself.\n\n${TELEGRAM_COMMANDS.map(command => `/${command.command}${command.command === "market" || command.command === "review" ? " [id]" : command.command === "link" ? " <code>" : command.command === "portfolio" ? " [G… or C…]" : ""} — ${command.description}`).join("\n")}\n\nDeposits sit in one Stellar vault. GenLayer reviews the published source and Stellar releases winning balances immediately.`,
+    text: `<b>Verdict command center</b>\nThe prediction market that settles itself.\n\n${TELEGRAM_COMMANDS.map(command => `/${command.command}${usage(command.command)} — ${command.description}`).join("\n")}\n\nDeposits sit in one Stellar vault. GenLayer reviews the published source and Stellar releases winning balances immediately.`,
     buttons: [[{ text: "Browse markets", callback_data: "mp:0" }, { text: "My profile", url: origin + "/profile" }]],
   };
 }
@@ -637,7 +667,7 @@ export async function commandReply(command: Command, update: TelegramUpdate, opt
         const journal = await profileStore();
         address = journal ? (await journal.getProfileByTelegram(String(update.message?.chat.id ?? "")))?.owner ?? "" : "";
       }
-      return address ? portfolioReply(origin, fetchImpl, address)
+      return address ? portfolioReply(origin, fetchImpl, address, update.message?.chat.type === "private")
         : { text: "Link Telegram from Settings, or send /portfolio with your Stellar G… or C… address.", buttons: [[{ text: "Open settings", url: origin + "/settings" }]] };
     }
     case "profile": {
@@ -660,7 +690,7 @@ export async function commandReply(command: Command, update: TelegramUpdate, opt
       if (!chat) return { text: "Open /withdraw in a private chat with Verdict." };
       return withdrawReply(origin, chat.id, chat.type);
     }
-    default: return { text: `Unknown command /${command.name}. Try /help.` };
+    default: return { text: `Unknown command /${escape(command.name)}. Try /help.` };
   }
 }
 
@@ -702,18 +732,45 @@ export async function telegramApi(token: string, method: string, body: unknown) 
     signal: AbortSignal.timeout(30_000),
   });
   const payload = await response.json().catch(() => null) as { ok?: boolean; result?: unknown; description?: string } | null;
-  if (!response.ok || !payload?.ok) throw new Error(payload?.description || `Telegram returned HTTP ${response.status}.`);
+  if (!response.ok || !payload?.ok) {
+    throw new TelegramApiError(method, response.status, payload?.description || `Telegram returned HTTP ${response.status}.`);
+  }
   return payload.result;
 }
 
+function stripTelegramHtml(value: string) {
+  return value
+    .replace(/<\/?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|blockquote|span|a)(?:\s[^>]*)?>/gi, "")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 export async function sendReply(token: string, chatId: number, reply: Reply) {
-  return telegramApi(token, "sendMessage", {
+  const body = {
     chat_id: chatId,
     text: clip(reply.text),
     parse_mode: "HTML",
     disable_web_page_preview: true,
     ...(reply.buttons ? { reply_markup: { inline_keyboard: reply.buttons } } : {}),
-  });
+  };
+  try {
+    return await telegramApi(token, "sendMessage", body);
+  } catch (error) {
+    if (!(error instanceof TelegramApiError) || error.status >= 500 || error.status === 429) throw error;
+    console.warn("Telegram rejected a rich reply; retrying safely.", error.message.slice(0, 200));
+    const description = error.message;
+    const parseIssue = /entit|parse|tag|html/i.test(description);
+    const buttonIssue = /button|url|markup|keyboard|web_app|callback/i.test(description);
+    const useHtml = buttonIssue && !parseIssue;
+    const useButtons = parseIssue && !buttonIssue && Boolean(reply.buttons);
+    return await telegramApi(token, "sendMessage", {
+      chat_id: chatId,
+      text: clip(useHtml ? reply.text : stripTelegramHtml(reply.text)),
+      disable_web_page_preview: true,
+      ...(useHtml ? { parse_mode: "HTML" } : {}),
+      ...(useButtons && reply.buttons ? { reply_markup: { inline_keyboard: reply.buttons } } : {}),
+    });
+  }
 }
 
 async function editReply(token: string, chatId: number, messageId: number, reply: Reply) {
@@ -777,19 +834,28 @@ export async function handleTelegramUpdate(update: TelegramUpdate, token: string
     }
     return;
   }
+  let response: Reply | undefined;
   try {
-    const response = await commandReply(command, update, { ...options, allowlisted });
-    if (response) await sendReply(token, message.chat.id, response);
+    response = await commandReply(command, update, { ...options, allowlisted });
   } catch (error) {
     console.error(`Telegram command /${command.name}:`, error instanceof Error ? error.message : error);
     try {
       await telegramApi(token, "sendMessage", {
         chat_id: message.chat.id,
         text: "That command could not complete. Try /help or open the app.",
-        parse_mode: "HTML",
+        disable_web_page_preview: true,
       });
     } catch {
       throw error;
     }
+    return;
+  }
+  if (!response) return;
+  try {
+    await sendReply(token, message.chat.id, response);
+  } catch (error) {
+    console.error(`Telegram reply for /${command.name}:`, error instanceof Error ? error.message : error);
+    if (error instanceof TelegramApiError && error.status >= 400 && error.status < 500 && error.status !== 429) return;
+    throw error;
   }
 }

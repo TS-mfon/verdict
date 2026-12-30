@@ -11,6 +11,26 @@ export const runtime = "nodejs";
 
 const MAX_UPDATE_BYTES = 64 * 1024;
 
+function deploymentOrigin(request: Request) {
+  const configured = process.env.APP_ORIGIN?.trim();
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      if (url.protocol === "https:" || url.hostname === "localhost" || url.hostname === "127.0.0.1") return url.origin;
+    } catch {
+      console.warn("Ignoring invalid APP_ORIGIN for the Telegram webhook.");
+    }
+  }
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",", 1)[0]?.trim();
+  const host = forwardedHost || request.headers.get("host")?.trim();
+  if (host) {
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim();
+    const proto = forwardedProto || (/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host) ? "http" : "https");
+    return `${proto}://${host}`;
+  }
+  return new URL(request.url).origin;
+}
+
 function sameSecret(provided: string, expected: string) {
   const a = createHash("sha256").update(provided).digest();
   const b = createHash("sha256").update(expected).digest();
@@ -46,7 +66,7 @@ export async function POST(request: Request) {
     return Response.json({ ok: false }, { status: error instanceof BodyTooLarge ? 413 : 400 });
   }
 
-  const origin = process.env.APP_ORIGIN?.trim() || new URL(request.url).origin;
+  const origin = deploymentOrigin(request);
   const wake = () => dispatchTelegramWake({
     repository: process.env.GITHUB_REPOSITORY ?? "",
     token: process.env.GITHUB_DISPATCH_TOKEN ?? "",
